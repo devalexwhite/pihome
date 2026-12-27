@@ -19,6 +19,10 @@ enum Input {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    if env::args_os().skip(1).eq(["--version"]) {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let mut dashboard = Dashboard::new(weather::HILLIARD)?;
     let args: Vec<_> = env::args().skip(1).collect();
     if let [flag, path, sample @ ..] = args.as_slice() {
@@ -68,6 +72,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             None => {}
         }
         host.sync_session(&mut dashboard);
+        host.poll_updates(
+            now.naive_local(),
+            start.elapsed(),
+            input.is_some() || dashboard.settings_open() || dashboard.timer_active(),
+        );
         dashboard
             .render(now)
             .map(|frame| (frame, dashboard.animating()))

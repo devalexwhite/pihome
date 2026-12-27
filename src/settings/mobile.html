@@ -152,6 +152,9 @@
     summary {
       font-size: 18px;
     }
+    #updateNote:empty {
+      display: none;
+    }
     .group p {
       margin: 0;
     }
@@ -167,11 +170,11 @@
       margin: 0;
       cursor: pointer;
     }
-    input:checked {
+    input:checked:not([role="switch"]) {
       background: #000;
       color: white;
     }
-    input:checked:after {
+    input:checked:not([role="switch"]):after {
       content: "";
       display: block;
       width: 18px;
@@ -182,6 +185,66 @@
     }
     label.row {
       cursor: pointer;
+    }
+    /* A native switch owns the state. The two ink drops share its grid cell. */
+    .ink-switch {
+      display: grid;
+      grid-template-columns: 1fr 64px;
+      align-items: center;
+      gap: 8px;
+      min-height: 48px;
+      cursor: pointer;
+    }
+    .ink-switch input,
+    .ink-switch span {
+      grid-area: 1 / 2;
+      width: 64px;
+      height: 36px;
+    }
+    .ink-switch input {
+      min-height: 0;
+      padding: 0;
+      border: 2px solid;
+      border-radius: 18px;
+    }
+    .ink-switch input:focus-visible {
+      outline: 2px solid;
+      outline-offset: 3px;
+    }
+    .ink-switch input:checked {
+      background: black;
+    }
+    .ink-switch span {
+      position: relative;
+      pointer-events: none;
+      filter: url(#ink-merge);
+    }
+    .ink-switch span::before,
+    .ink-switch span::after {
+      content: "";
+      display: block;
+      position: absolute;
+      inset: 6px auto auto 6px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .ink-switch input:checked + span {
+      color: white;
+    }
+    .ink-switch input:checked + span::before,
+    .ink-switch input:checked + span::after {
+      transform: translateX(28px);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .ink-switch span::before,
+      .ink-switch span::after {
+        transition: transform 280ms cubic-bezier(.32, 0, .25, 1);
+      }
+      .ink-switch span::after {
+        transition-delay: 100ms;
+      }
     }
     .choices button {
       flex: 1;
@@ -280,6 +343,10 @@
     }
   </style>
   <svg style="display: none" xmlns="http://www.w3.org/2000/svg">
+    <filter id="ink-merge" x="-20%" y="-40%" width="140%" height="180%">
+      <feGaussianBlur stdDeviation="2.5" />
+      <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -9" />
+    </filter>
     <symbol id="gear" viewBox="0 0 40 40">
       <path
         d="M16 0h8v5l4 2 4-4 5 5-4 4 2 4h5v8h-5l-2 4 4 4-5 5-4-4-4 2v5h-8v-5l-4-2-4 4-5-5 4-4-2-4H0v-8h5l2-4-4-4 5-5 4 4 4-2z"
@@ -424,6 +491,17 @@
     <section id="system" hidden>
       <div class="line"><h2>System</h2></div>
       <div class="group">
+        <div class="row"><span class="legend">Software update</span><span id="version"></span></div>
+        <label class="ink-switch">
+          Automatic updates
+          <input type="checkbox" role="switch" id="automaticUpdates" />
+          <span aria-hidden="true"></span>
+        </label>
+        <button id="checkUpdate">Check for updates</button>
+        <p id="updateNote" role="status"></p>
+        <button class="primary" id="installUpdate" hidden>Install and restart</button>
+      </div>
+      <div class="group">
         <span class="legend">Wi-Fi</span>
         <div id="network" style="overflow-wrap: anywhere"></div>
         <p id="deviceNote"></p>
@@ -531,6 +609,7 @@
       }
     };
     $("integrations").oninput = edited;
+    $("automaticUpdates").onchange = edited;
     function tokens(c) {
       $("xToken").placeholder = c.hasX ? "Saved · enter to replace" : "Bearer token";
       $("heyToken").placeholder = c.hasHey ? "Saved · enter to replace" : "Use PiHome login";
@@ -554,6 +633,7 @@
       try {
         const c = await api("save", {
           weather,
+          automatic_updates: $("automaticUpdates").checked,
           x: $("handle").value.trim().replace(/^@/, ""),
           x_token: $("xToken").value.trim(),
           hey_token: $("heyToken").value.trim(),
@@ -595,6 +675,47 @@
       );
     };
     $("restart").onclick = () => system("restart", { confirm: true }, "Restart the Raspberry Pi now?");
+    function updates(c) {
+      const check = $("checkUpdate"), install = $("installUpdate"), note = $("updateNote");
+      $("version").textContent = "v" + c.version;
+      $("automaticUpdates").checked = c.automatic_updates;
+      check.disabled = false;
+      note.textContent = "";
+      check.onclick = async () => {
+        check.disabled = true;
+        install.hidden = true;
+        note.textContent = "Checking GitHub…";
+        try {
+          const { available } = await api("updates");
+          note.textContent = available
+            ? "PiHome v" + available + " is available." + (c.canInstall ? "" : " Install on a 64-bit Pi.")
+            : "No newer release available.";
+          install.hidden = !available || !c.canInstall;
+          install.onclick = async () => {
+            if (dirty) return message("Save changes first.");
+            if (!confirm("Install PiHome v" + available + " and restart the app? Active timers will end.")) return;
+            ended = true;
+            $("main").inert = true;
+            message("Downloading and verifying…");
+            try {
+              await api("update", { version: available, confirm: true });
+              $("main").hidden = true;
+              message("Check PiHome for restart status.");
+            } catch (e) {
+              ended = false;
+              $("main").inert = false;
+              install.hidden = true;
+              note.textContent = e.message;
+              message("Update interrupted");
+            }
+          };
+        } catch (e) {
+          note.textContent = e.message;
+        } finally {
+          check.disabled = false;
+        }
+      };
+    }
     async function load() {
       const c = await api("load");
       weather = c.weather;
@@ -607,8 +728,9 @@
       $("network").textContent = c.ssid;
       $("deviceNote").textContent = c.device
         ? "After joining, reconnect your phone and scan the new code."
-        : "Wi-Fi and restart are available on Raspberry Pi.";
-      for (const el of all("#system input,#system button")) el.disabled = !c.device;
+        : "Wi-Fi and restart require a Raspberry Pi.";
+      for (const el of all("#join input,#join button,#restart")) el.disabled = !c.device;
+      updates(c);
       $("privacy").textContent = c.device
         ? "Tokens are stored on this Pi."
         : "HTTP preview · Use test data only.";

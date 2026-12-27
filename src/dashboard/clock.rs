@@ -12,9 +12,15 @@ fn labels(now: NaiveDateTime) -> (String, String) {
     )
 }
 
-pub fn draw(c: &Context, fonts: &Fonts, now: NaiveDateTime) -> Result<(), cairo::Error> {
+pub fn draw(
+    c: &Context,
+    fonts: &Fonts,
+    now: NaiveDateTime,
+    dark: bool,
+) -> Result<(), cairo::Error> {
     let (time, date) = labels(now);
-    c.set_source_rgb(0., 0., 0.);
+    let ink = if dark { 1. } else { 0. };
+    c.set_source_rgb(ink, ink, ink);
     c.set_font_face(&fonts.primary);
     c.set_font_size(66.);
     // Jersey 10 has proportional digits. Keep the colon and each digit in a fixed slot.
@@ -34,7 +40,8 @@ pub fn draw(c: &Context, fonts: &Fonts, now: NaiveDateTime) -> Result<(), cairo:
         x += slot;
     }
 
-    c.set_source_rgb(1. / 3., 1. / 3., 1. / 3.);
+    let secondary = if dark { 0.95 } else { 0.16 };
+    c.set_source_rgb(secondary, secondary, secondary);
     c.set_font_face(&fonts.secondary);
     c.set_font_size(16.);
     c.move_to(-c.text_extents(&date)?.x_bearing(), 60.);

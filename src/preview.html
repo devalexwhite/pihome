@@ -5,17 +5,19 @@
 body { margin:0; display:grid; place-items:center; height:100dvh; background:#202020 }
 img { width:min(100vw, 166.666dvh, 800px); aspect-ratio:5/3 }
 </style>
-<img src="/frame.png" alt="PiHome dashboard with local time and date" draggable="false">
+<img  alt="PiHome dashboard with local time and date" draggable="false">
 <script>
 const screenImage = document.querySelector('img');
-function scheduleRefresh() {
-    setTimeout(() => {
-        screenImage.src = '/frame.png';
-        scheduleRefresh();
-    }, 60000 - Date.now() % 60000 + 50);
-}
-scheduleRefresh();
-document.addEventListener('visibilitychange', () => {
+let timer;
+function refresh() {
     if (!document.hidden) screenImage.src = '/frame.png';
+}
+screenImage.onload = screenImage.onerror = () => {
+    timer = setTimeout(refresh, 100);
+};
+document.addEventListener('visibilitychange', () => {
+    clearTimeout(timer);
+    refresh();
 });
+refresh();
 </script>

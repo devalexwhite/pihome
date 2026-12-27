@@ -5,6 +5,20 @@ The desktop simulator and Pi use the same Cairo frame displayed through SDL2.
 
 ![Dashboard](assets/dashboard.png)
 
+## Install on the Pi
+
+On 64-bit Raspberry Pi OS Desktop (Bookworm or newer), open a terminal as your desktop user and run
+
+```sh
+curl -fsSL https://pihome.thatalexguy.dev/install.sh | sh
+```
+
+Review [the installer](https://github.com/devalexwhite/pihome-site/blob/main/public/install.sh) before running. Press Space to toggle startup, Enter to install or Q to cancel. It checks the latest stable release's SHA-256 digest, installs runtime packages using sudo, checks the version and installs the executable in `~/.local/bin`.
+
+Startup is selected by default. The desktop autostart entry imports the display environment and starts the systemd user service. Enable desktop auto-login for unattended boot. Use `systemctl --user stop pihome.service` to stop it now. Run the installer again with startup unchecked to remove the autostart entry. To run manually use `~/.local/bin/pihome --fullscreen`.
+
+The [website repository](https://github.com/devalexwhite/pihome-site) contains the installer, dashboard recordings and deployment instructions for [pihome.thatalexguy.dev](https://pihome.thatalexguy.dev).
+
 ## Run
 
 Install stable Rust, curl, pkg-config, SDL2, Cairo and FreeType. On Raspberry Pi OS Desktop the native packages are available with

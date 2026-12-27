@@ -166,6 +166,10 @@ impl Dashboard {
         }
     }
 
+    pub fn timer_active(&self) -> bool {
+        self.timer.as_ref().is_some_and(TomatoTimer::active)
+    }
+
     pub fn settings_open(&self) -> bool {
         self.show_settings && self.drawer.open
     }
@@ -277,9 +281,11 @@ mod tests {
         d.tap(768, 388);
         d.update(SLIDE, None);
         d.tap(232, 428);
+        assert!(d.timer_active());
         d.tap(768, 32);
         d.update(SLIDE + Duration::from_secs(1500), None);
         assert!(d.timer.as_ref().unwrap().finished());
+        assert!(!d.timer_active());
         d.tap(496, 368);
         assert!(d.timer.as_ref().unwrap().finished());
         d.tap(248, 368);

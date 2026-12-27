@@ -58,6 +58,13 @@ impl TomatoTimer {
         t * t * (3. - 2. * t)
     }
 
+    pub fn active(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Focus(_) | Phase::Break(_) | Phase::Paused(_)
+        )
+    }
+
     pub fn finished(&self) -> bool {
         matches!(self.phase, Phase::Finished(_))
     }

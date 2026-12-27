@@ -1,6 +1,6 @@
 use super::{
     network::{secret, Network},
-    Config, Screen, Status,
+    update, Config, Screen, Status,
 };
 use serde_json::{json, Value};
 use std::{
@@ -23,6 +23,7 @@ pub(super) struct Service {
 
 enum Action {
     Restart,
+    Update(update::Update),
     Connect(String, String),
 }
 
@@ -127,6 +128,10 @@ impl Service {
                 if let Some(action) = self.handle(req, &token, &network) {
                     drop(server);
                     match action {
+                        Action::Update(update) => {
+                            let _ = screen.send(Screen::Message("Restarting PiHome…"));
+                            return update.restart();
+                        }
                         Action::Restart => {
                             let _ = screen.send(Screen::Message("Restarting PiHome…"));
                             let result = std::process::Command::new("systemctl")
@@ -216,6 +221,9 @@ impl Service {
                 "hasHey":!self.config.hey_token.is_empty(),
                 "ssid":network.ssid,
                 "device":self.device,
+                "version":update::VERSION,
+                "automatic_updates": self.config.automatic_updates,
+                "canInstall":self.device && update::SUPPORTED,
                 "hotspot":network.wifi.is_some()
             })),
             "/search" => search(v["name"].as_str().ok_or("Enter a city or postal code")?),
@@ -224,7 +232,11 @@ impl Service {
                     return Err("Missing weather settings");
                 }
                 let forget = v["forgetHey"] == true;
+                let automatic = v.get("automatic_updates").is_some();
                 let mut next: Config = serde_json::from_value(v).map_err(|_| "Invalid settings")?;
+                if !automatic {
+                    next.automatic_updates = self.config.automatic_updates;
+                }
                 if next.x_token.is_empty() && !next.x.is_empty() {
                     next.x_token = self.config.x_token.clone();
                 }
@@ -258,6 +270,12 @@ impl Service {
                     return Err("Check Wi-Fi name and password");
                 }
                 *action = Some(Action::Connect(ssid.into(), password.into()));
+                Ok(json!(true))
+            }
+            "/updates" => Ok(json!({"available":update::check()?.map(|r| r.version.to_string())})),
+            "/update" if self.device && update::SUPPORTED && v["confirm"] == true => {
+                let version = v["version"].as_str().ok_or("Check for updates first")?;
+                *action = Some(Action::Update(update::prepare(version)?));
                 Ok(json!(true))
             }
             "/restart" if self.device && v["confirm"] == true => {

@@ -35,6 +35,20 @@ If the Pi is offline, opening settings starts a temporary password-protected **P
 
 The simulator uses HTTP for testing and disables hotspot creation, network changes and restart. Use test data only. With no NetworkManager Wi-Fi address it falls back to loopback, which only works on the simulator host. Settings live in `$XDG_CONFIG_HOME/pihome` (normally `~/.config/pihome`) in separate `settings.json` and `simulator.json` files. Supplied integration tokens are stored in plain text in that owner-only file and are omitted from API responses.
 
+### Software updates
+
+**Automatic updates** is on by default, including for existing installations. On a supported Pi, PiHome checks for a stable release nightly between 3 and 5 AM local time. It waits for five minutes of inactivity with settings closed and no running or paused timer. Downloads run in the background. PiHome checks again that it is idle and still within the overnight window before installing and restarting. Failures retry after 30 minutes within the same window. To opt out, uncheck **Automatic updates** under **System** and tap **Save**.
+
+Open **System → Check for updates** on the paired phone. On 64-bit Raspberry Pi OS (Bookworm or newer), save pending settings, then choose **Install and restart** and confirm. Leave settings open during the download. PiHome restarts with the same arguments, including fullscreen, and keeps saved settings. Active timers and the pairing session end. The simulator can check GitHub but cannot install.
+
+Run a standalone executable in a directory writable by the desktop user. For example, after building with `cargo build --release --locked`, run `install -Dm755 target/release/pihome ~/.local/bin/pihome` once and launch `~/.local/bin/pihome --fullscreen`. Launching through Cargo can rebuild the checkout over an installed update.
+
+PiHome checks stable releases from the public `devalexwhite/pihome` repository. It verifies the downloaded ARM64 executable against GitHub’s SHA-256 asset digest and runs its version check before replacing the current executable atomically. The previous binary stays alongside it as `.pihome.previous`. If the operating system refuses to launch the update, PiHome restores the old file. For problems after launch, stop the app and move the backup back to its original name.
+
+### Publishing a release
+
+Set the package version in [Cargo.toml](Cargo.toml), refresh [Cargo.lock](Cargo.lock) with `cargo check`, and commit both. Push a matching stable tag, for example `git tag v0.1.1` followed by `git push origin v0.1.1` for version 0.1.1. The [release workflow](.github/workflows/release.yml) tests and builds on ARM64 using Debian Bookworm, verifies the version, and publishes `pihome-linux-aarch64` with generated notes. Protect release tags and restrict who can push them because devices trust this repository’s releases.
+
 ### Sources
 
 - **Weather** · Search for a city or postal code, pick a result, select 5, 15, 30 or 60 minutes and °C or °F, then save. Search and forecasts require internet access.

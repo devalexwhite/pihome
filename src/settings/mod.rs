@@ -1,5 +1,7 @@
+mod automatic;
 mod network;
 mod server;
+mod update;
 use crate::dashboard::{timeline::Source, Dashboard};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -37,9 +39,10 @@ impl Default for Weather {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    pub automatic_updates: bool,
     pub weather: Weather,
     pub rss: Vec<String>,
     pub x: String,
@@ -47,6 +50,21 @@ pub struct Config {
     pub email: bool,
     pub calendar: bool,
     pub hey_token: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            automatic_updates: true,
+            weather: Weather::default(),
+            rss: Vec::new(),
+            x: String::new(),
+            x_token: String::new(),
+            email: false,
+            calendar: false,
+            hey_token: String::new(),
+        }
+    }
 }
 
 impl Config {
@@ -145,6 +163,7 @@ pub struct Host {
     config: Config,
     status: Status,
     sources: crate::sources::Sources,
+    automatic: automatic::Schedule,
     network_lock: Arc<Mutex<()>>,
 }
 
@@ -180,6 +199,7 @@ impl Host {
             config,
             status,
             sources,
+            automatic: Default::default(),
             network_lock: Default::default(),
         })
     }
@@ -193,6 +213,22 @@ impl Host {
         d.location = Coordinates::new(w.latitude, w.longitude).unwrap();
         let weather = self.sources.poll(d);
         d.update(elapsed, weather);
+    }
+
+    pub fn poll_updates(
+        &mut self,
+        now: chrono::NaiveDateTime,
+        elapsed: std::time::Duration,
+        busy: bool,
+    ) {
+        if self.device && update::SUPPORTED {
+            self.automatic.poll(
+                now,
+                elapsed,
+                self.config.automatic_updates,
+                busy || self.network_lock.try_lock().is_err(),
+            );
+        }
     }
 
     pub fn sync_session(&mut self, d: &mut Dashboard) {
@@ -238,6 +274,17 @@ impl Host {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn automatic_updates_default_on_and_remember_opt_out() {
+        assert!(Config::default().automatic_updates);
+        let mut legacy: Config = serde_json::from_str(r#"{"email":true}"#).unwrap();
+        assert!(legacy.automatic_updates);
+        legacy.automatic_updates = false;
+        let saved: Config = serde_json::from_slice(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(!saved.automatic_updates);
+        assert!(saved.email);
+    }
 
     #[test]
     fn saves_are_private_and_validation_keeps_last_good_settings() {

@@ -27,7 +27,7 @@ Use a white canvas with black text. Reserve gray for hierarchy and black fills f
 Use the two bundled faces in `assets/fonts` across all modules. Load them through the shared UI so the Pi and preview use the same fonts.
 
 - **Primary — Jersey 10 Regular.** Use its square pixel shapes for prominent readings. The clock uses 66 px type. Align the first digit’s visible left edge with the weekday. Center the remaining digits in fixed-width slots to prevent movement.
-- **Secondary — IBM Plex Mono Medium.** Use 16 px for dates, units and supporting text, and 20–24 px for controls. Keep labels short and in sentence case.
+- **Secondary — IBM Plex Mono Medium.** Use 16 px for dates, units and supporting text, and 20–24 px for controls. Keep labels short. Use uppercase for all button labels, such as `TAKE A REST` and `RESTART`. Use sentence case for other labels unless specified otherwise.
 
 The clock sits 16 px from the top and left edges. Show local 24-hour time as `09:05` with a steady colon. Set the date below in secondary gray with uppercase weekday and month abbreviations, as in `MON, DEC 28`. Omit seconds and the year to keep the module compact.
 
@@ -36,6 +36,7 @@ The clock sits 16 px from the top and left edges. Show local 24-hour time as `09
 - **Spacing** — Work in 4 px increments. Start with 16 px outer margins, 16 px between modules and 8 px between related elements. Align neighboring labels and value baselines. Use whitespace first, then a single divider if grouping remains unclear.
 - **Geometry** — Use square corners, simple silhouettes and 1 px rules. Align strokes to the pixel grid. Use 2 px strokes for small icons that need more weight. Avoid boxing every module.
 - **Touch** — Give each target at least 48 × 48 px with 8 px between targets. Show immediate feedback on press. Use a persistent black fill with white text for selection and a label or check mark when the state could be ambiguous. Keep actions usable without hover.
+- **Transitions** — Animate transitions whenever possible. Use brief, eased motion to show where elements enter and leave. Keep nearby readings steady and touch targets aligned with their controls throughout the motion.
 - **Updates** — Change the affected reading in place. Avoid flashing, scrolling labels and layout shifts. Show an em dash for a missing value. If keeping a stale reading, label it with its last update time. Keep errors and retry controls inside the affected module.
 
 ## Component boundaries
@@ -51,7 +52,7 @@ Build each dashboard module as an independent Rust component. Keep its layout, d
 
 Keep drawing free of I/O and state changes. Save the Cairo context, translate to the component origin, clip to its bounds and restore the context after drawing. Use the same local coordinates for drawing and hit testing. Keep the Rust renderer shared between SDL and the browser preview.
 
-For example, a weather component decides when a reading is stale and how to display it. A tap on Retry emits a refresh request. The host fetches the reading and returns the result. The dashboard only needs to know where the component sits.
+For example, a weather component decides when a reading is stale and how to display it. A tap on `RETRY` emits a refresh request. The host fetches the reading and returns the result. The dashboard only needs to know where the component sits.
 
 ## Before adding a module
 

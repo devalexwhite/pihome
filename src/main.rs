@@ -49,9 +49,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let start = std::time::Instant::now();
     let weather = weather::subscribe(weather::HILLIARD);
-    let mut render = || {
+    let mut render = |tap: Option<(i32, i32)>| {
         dashboard.update(start.elapsed(), weather.try_iter().last());
-        dashboard.render(Local::now())
+        if let Some((x, y)) = tap {
+            dashboard.tap(x, y);
+        }
+        dashboard
+            .render(Local::now())
+            .map(|frame| (frame, dashboard.animating()))
     };
     let fullscreen = match args.as_slice() {
         [] => false,
@@ -70,7 +75,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     canvas.set_logical_size(WIDTH, HEIGHT)?;
     let creator = canvas.texture_creator();
     let mut texture = creator.create_texture_static(PixelFormatEnum::ARGB8888, WIDTH, HEIGHT)?;
-    let mut frame = render()?;
+    let (mut frame, mut animating) = render(None)?;
     let pitch = frame.stride() as usize;
     texture.update(None, &frame.data()?, pitch)?;
     let mut events = sdl.event_pump()?;
@@ -79,21 +84,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         canvas.copy(&texture, None, None)?;
         canvas.present();
 
-        if let Some(
-            Event::Quit { .. }
-            | Event::KeyDown {
-                keycode: Some(Keycode::Escape),
+        let tap = match events.wait_event_timeout(if animating { 12 } else { 100 }) {
+            Some(
+                Event::Quit { .. }
+                | Event::KeyDown {
+                    keycode: Some(Keycode::Escape),
+                    ..
+                }
+                | Event::Window {
+                    win_event: WindowEvent::Close,
+                    ..
+                },
+            ) => return Ok(()),
+            Some(Event::MouseButtonDown {
+                mouse_btn: sdl2::mouse::MouseButton::Left,
+                x,
+                y,
                 ..
-            }
-            | Event::Window {
-                win_event: WindowEvent::Close,
-                ..
-            },
-        ) = events.wait_event_timeout(100)
-        {
-            return Ok(());
-        }
-        frame = render()?;
+            }) => Some((x, y)),
+            _ => None,
+        };
+        (frame, animating) = render(tap)?;
         texture.update(None, &frame.data()?, pitch)?;
     }
 }

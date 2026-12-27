@@ -18,8 +18,14 @@ enum Phase {
     Finished(Duration),
 }
 
-const REST_BUTTON: Rect = Rect(12, 216, 184, 56);
-const RESTART_BUTTON: Rect = Rect(204, 216, 184, 56);
+fn finished_buttons(width: i32) -> (Rect, Rect) {
+    let button = width / 2 - 16;
+    (
+        Rect(12, 216, button, 56),
+        Rect(width / 2 + 4, 216, button, 56),
+    )
+}
+
 const MORPH: Duration = Duration::from_millis(220);
 const ALERT: Duration = Duration::from_secs(4);
 
@@ -56,11 +62,12 @@ impl TomatoTimer {
         matches!(self.phase, Phase::Finished(_))
     }
 
-    pub fn tap(&mut self, x: i32, y: i32, now: Duration) {
+    pub fn tap(&mut self, x: i32, y: i32, now: Duration, width: i32) {
         if self.finished() {
-            if REST_BUTTON.local(x, y).is_some() {
+            let (rest, restart) = finished_buttons(width);
+            if rest.local(x, y).is_some() {
                 self.phase = Phase::Break(now + BREAK);
-            } else if RESTART_BUTTON.local(x, y).is_some() {
+            } else if restart.local(x, y).is_some() {
                 self.phase = Phase::Focus(now + FOCUS);
             }
             return;
@@ -87,9 +94,10 @@ impl TomatoTimer {
         fonts: &Fonts,
         now: Duration,
         dark: bool,
+        width: i32,
     ) -> Result<(), cairo::Error> {
         let (title, left) = match self.phase {
-            Phase::Finished(end) => return draw_finished(c, fonts, now - end, dark),
+            Phase::Finished(end) => return draw_finished(c, fonts, now - end, dark, width),
             Phase::Ready => ("FOCUS TIME!", FOCUS),
             Phase::Focus(end) => ("FOCUS", end.saturating_sub(now)),
             Phase::Paused(left) => ("PAUSED", left),
@@ -155,28 +163,30 @@ fn draw_finished(
     fonts: &Fonts,
     elapsed: Duration,
     dark: bool,
+    width: i32,
 ) -> Result<(), cairo::Error> {
     c.save()?;
-    c.translate(86., 0.);
+    c.translate((width / 2 - 114).into(), 0.);
     c.scale(3., 3.);
     tomato::draw(c, &Phase::Ready, elapsed, elapsed < ALERT, dark)?;
     c.restore()?;
     let ink = if dark { 1. } else { 0. };
-    for (bounds, label, fill) in [
-        (REST_BUTTON, "TAKE A REST", ink),
-        (RESTART_BUTTON, "RESTART", 1. - ink),
-    ] {
+    let (rest, restart) = finished_buttons(width);
+    for (bounds, label, fill) in [(rest, "TAKE A REST", ink), (restart, "RESTART", 1. - ink)] {
         bounds.draw(c, || {
             c.set_source_rgb(fill, fill, fill);
             c.paint()?;
             c.set_source_rgb(ink, ink, ink);
             c.set_line_width(1.);
-            c.rectangle(0.5, 0.5, 183., 55.);
+            c.rectangle(0.5, 0.5, (bounds.2 - 1).into(), 55.);
             c.stroke()?;
             c.set_source_rgb(1. - fill, 1. - fill, 1. - fill);
             c.set_font_face(&fonts.secondary);
             c.set_font_size(20.);
-            c.move_to((92. - c.text_extents(label)?.x_advance() / 2.).round(), 35.);
+            c.move_to(
+                ((bounds.2 as f64 - c.text_extents(label)?.x_advance()) / 2.).round(),
+                35.,
+            );
             c.show_text(label)
         })?;
     }
@@ -189,17 +199,17 @@ mod tests {
     #[test]
     fn cycle() {
         let mut timer = TomatoTimer::default();
-        timer.tap(216, 32, Duration::ZERO);
+        timer.tap(216, 32, Duration::ZERO, 400);
         timer.update(FOCUS);
         assert_eq!(timer.phase, Phase::Finished(FOCUS));
         let choice = FOCUS + Duration::from_secs(60);
         timer.update(choice);
         assert!(timer.finished());
-        timer.tap(100, 240, choice);
+        timer.tap(100, 240, choice, 400);
         assert_eq!(timer.phase, Phase::Break(choice + BREAK));
         timer.update(choice + BREAK);
         assert!(timer.finished());
-        timer.tap(300, 240, choice + BREAK);
+        timer.tap(300, 240, choice + BREAK, 400);
         assert_eq!(timer.phase, Phase::Focus(choice + BREAK + FOCUS));
     }
     #[test]
@@ -208,33 +218,33 @@ mod tests {
             phase: Phase::Finished(FOCUS),
             ..Default::default()
         };
-        timer.tap(300, 240, FOCUS);
+        timer.tap(300, 240, FOCUS, 400);
         assert_eq!(timer.phase, Phase::Focus(FOCUS * 2));
         timer.update(FOCUS * 2);
-        timer.tap(100, 240, FOCUS * 2);
-        timer.tap(216, 32, FOCUS * 2);
+        timer.tap(100, 240, FOCUS * 2, 400);
+        timer.tap(216, 32, FOCUS * 2, 400);
         assert_eq!(timer.phase, Phase::Ready);
     }
     #[test]
     fn morph_reverses_in_place() {
         let mut timer = TomatoTimer::default();
-        timer.tap(216, 32, Duration::ZERO);
+        timer.tap(216, 32, Duration::ZERO, 400);
         let mid = MORPH / 2;
         assert_eq!(timer.pause_fraction(mid), 0.5);
-        timer.tap(216, 32, mid);
+        timer.tap(216, 32, mid, 400);
         assert_eq!(timer.pause_fraction(mid), 0.5);
         assert_eq!(timer.pause_fraction(MORPH), 0.);
         assert!(!timer.animating(MORPH));
-        timer.tap(216, 32, MORPH);
+        timer.tap(216, 32, MORPH, 400);
         assert_eq!(timer.pause_fraction(MORPH * 2), 1.);
     }
     #[test]
     fn pause_and_resume() {
         let mut timer = TomatoTimer::default();
-        timer.tap(216, 32, Duration::ZERO);
-        timer.tap(216, 32, Duration::from_secs(1));
+        timer.tap(216, 32, Duration::ZERO, 400);
+        timer.tap(216, 32, Duration::from_secs(1), 400);
         timer.update(FOCUS);
-        timer.tap(216, 32, FOCUS);
+        timer.tap(216, 32, FOCUS, 400);
         assert_eq!(
             timer.phase,
             Phase::Focus(FOCUS * 2 - Duration::from_secs(1))

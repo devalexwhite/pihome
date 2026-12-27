@@ -10,6 +10,12 @@ use sdl2::{
 };
 use std::{env, error::Error, fs::File};
 
+#[derive(Clone, Copy)]
+enum Input {
+    Tap(i32, i32),
+    Scroll(i32, i32, i32),
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut dashboard = Dashboard::new(weather::HILLIARD)?;
     let args: Vec<_> = env::args().skip(1).collect();
@@ -49,13 +55,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let start = std::time::Instant::now();
     let weather = weather::subscribe(weather::HILLIARD);
-    let mut render = |tap: Option<(i32, i32)>| {
+    let mut render = |input: Option<Input>| {
         dashboard.update(start.elapsed(), weather.try_iter().last());
-        if let Some((x, y)) = tap {
-            dashboard.tap(x, y);
+        let now = Local::now();
+        match input {
+            Some(Input::Tap(x, y)) => dashboard.tap(x, y),
+            Some(Input::Scroll(x, y, delta)) => dashboard.scroll(x, y, delta, now),
+            None => {}
         }
         dashboard
-            .render(Local::now())
+            .render(now)
             .map(|frame| (frame, dashboard.animating()))
     };
     let fullscreen = match args.as_slice() {
@@ -79,12 +88,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let pitch = frame.stride() as usize;
     texture.update(None, &frame.data()?, pitch)?;
     let mut events = sdl.event_pump()?;
+    let mut drag = None;
     loop {
         canvas.clear();
         canvas.copy(&texture, None, None)?;
         canvas.present();
 
-        let tap = match events.wait_event_timeout(if animating { 12 } else { 100 }) {
+        let input = match events.wait_event_timeout(if animating { 12 } else { 100 }) {
             Some(
                 Event::Quit { .. }
                 | Event::KeyDown {
@@ -101,10 +111,44 @@ fn main() -> Result<(), Box<dyn Error>> {
                 x,
                 y,
                 ..
-            }) => Some((x, y)),
+            }) => {
+                drag = Some((x, y, y));
+                Some(Input::Tap(x, y))
+            }
+            Some(Event::MouseMotion { mousestate, y, .. }) if mousestate.left() => {
+                drag.as_mut().map(|(x, start, last)| {
+                    let delta = *last - y;
+                    *last = y;
+                    Input::Scroll(*x, *start, delta)
+                })
+            }
+            Some(Event::MouseButtonUp { .. }) => {
+                drag = None;
+                None
+            }
+            Some(Event::MouseWheel {
+                mouse_x,
+                mouse_y,
+                y,
+                precise_y,
+                direction,
+                ..
+            }) => {
+                let steps = if precise_y == 0. { y as f32 } else { precise_y };
+                let sign = if direction == sdl2::mouse::MouseWheelDirection::Flipped {
+                    1.
+                } else {
+                    -1.
+                };
+                Some(Input::Scroll(
+                    mouse_x,
+                    mouse_y,
+                    (sign * steps * 56.).round() as i32,
+                ))
+            }
             _ => None,
         };
-        (frame, animating) = render(tap)?;
+        (frame, animating) = render(input)?;
         texture.update(None, &frame.data()?, pitch)?;
     }
 }

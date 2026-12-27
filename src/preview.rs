@@ -1,16 +1,14 @@
+use crate::Input;
 use tiny_http::{Header, Response, Server};
 
 pub fn serve(
-    mut render: impl FnMut(Option<(i32, i32)>) -> Result<(cairo::ImageSurface, bool), cairo::Error>,
+    mut render: impl FnMut(Option<Input>) -> Result<(cairo::ImageSurface, bool), cairo::Error>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server::http("127.0.0.1:8480").map_err(std::io::Error::other)?;
     println!("PiHome preview at http://127.0.0.1:8480/");
     for request in server.incoming_requests() {
-        let tap = if request.method() == &tiny_http::Method::Post {
-            request.url().strip_prefix("/tap/").and_then(|coords| {
-                let (x, y) = coords.split_once('/')?;
-                Some((x.parse().ok()?, y.parse().ok()?))
-            })
+        let input = if request.method() == &tiny_http::Method::Post {
+            parse_input(request.url())
         } else {
             None
         };
@@ -20,10 +18,10 @@ pub fn serve(
                     .parse::<Header>()
                     .unwrap(),
             )
-        } else if request.url() == "/frame.png" || tap.is_some() {
-            let (frame, animating) = render(tap)?;
+        } else if request.url() == "/frame.png" || input.is_some() {
+            let (frame, animating) = render(input)?;
             // Local preview can skip PNG compression during short bursts of motion.
-            let fast = animating
+            let fast = (animating || matches!(input, Some(Input::Scroll(..))))
                 && cfg!(target_endian = "little")
                 && request
                     .headers()
@@ -65,4 +63,16 @@ fn bitmap(frame: &cairo::ImageSurface) -> Result<Vec<u8>, cairo::BorrowError> {
     bytes.resize(54, 0);
     frame.with_data(|pixels| bytes.extend_from_slice(pixels))?;
     Ok(bytes)
+}
+
+fn parse_input(path: &str) -> Option<Input> {
+    let mut parts = path.strip_prefix('/')?.split('/');
+    let kind = parts.next()?;
+    let x = parts.next()?.parse().ok()?;
+    let y = parts.next()?.parse().ok()?;
+    match kind {
+        "tap" => Some(Input::Tap(x, y)),
+        "scroll" => Some(Input::Scroll(x, y, parts.next()?.parse().ok()?)),
+        _ => None,
+    }
 }

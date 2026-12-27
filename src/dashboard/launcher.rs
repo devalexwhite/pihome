@@ -1,65 +1,160 @@
-use super::ui::Rect;
+use super::{
+    timeline::Source,
+    ui::{Edge, Rect},
+    HEIGHT,
+};
 use cairo::Context;
 
-#[derive(Clone, Copy)]
-pub enum App {
+const TOGGLE: Rect = Rect(8, 8, 48, 48);
+const TIMER: Rect = Rect(8, HEIGHT as i32 - 60, 48, 56);
+
+pub enum Action {
     TomatoTimer,
+    ToggleTimeline,
+    Filter(Source),
 }
 
-pub struct Launcher {
-    apps: Vec<App>,
+fn slot(edge: Edge, rect: Rect) -> Rect {
+    let Rect(x, y, w, h) = rect;
+    Rect(x + edge.at(y + h / 2), y, w, h)
 }
 
-impl Launcher {
-    pub fn new() -> Self {
-        Self {
-            apps: vec![App::TomatoTimer],
-        }
-    }
-
-    fn slot(&self, index: usize) -> Rect {
-        Rect(
-            8,
-            240 - 28 * self.apps.len() as i32 + 56 * index as i32,
-            48,
-            56,
+fn filters(edge: Edge) -> impl Iterator<Item = (Source, Rect)> {
+    Source::ALL.into_iter().enumerate().map(move |(i, source)| {
+        (
+            source,
+            slot(edge, Rect(8, HEIGHT as i32 - 56 * (i as i32 + 1), 48, 48)),
         )
-    }
+    })
+}
 
-    pub fn tap(&self, x: i32, y: i32) -> Option<App> {
-        self.apps
-            .iter()
-            .enumerate()
-            .find_map(|(i, app)| self.slot(i).local(x, y).map(|_| *app))
+pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64) -> Option<Action> {
+    if slot(edge, TOGGLE).local(x, y).is_some() {
+        return Some(Action::ToggleTimeline);
     }
+    if reveal < 0.5 {
+        return slot(edge, TIMER).local(x, y).map(|_| Action::TomatoTimer);
+    }
+    filters(edge).find_map(|(source, slot)| slot.local(x, y).map(|_| Action::Filter(source)))
+}
 
-    pub fn draw(&self, c: &Context, indicator_opacity: f64) -> Result<(), cairo::Error> {
-        if self.apps.is_empty() {
-            return Ok(());
+pub fn draw(c: &Context, edge: Edge, indicator: f64, reveal: f64) -> Result<(), cairo::Error> {
+    // Repeat a two-pixel checker, leaving alternate pixels transparent.
+    let tile = cairo::ImageSurface::create(cairo::Format::ARgb32, 2, 2)?;
+    let dots = Context::new(&tile)?;
+    dots.set_source_rgb(1., 1., 1.);
+    dots.rectangle(0., 0., 1., 1.);
+    dots.rectangle(1., 1., 1., 1.);
+    dots.fill()?;
+    let pattern = cairo::SurfacePattern::create(tile);
+    pattern.set_extend(cairo::Extend::Repeat);
+    c.set_source(&pattern)?;
+    c.paint()?;
+
+    let opacity = reveal.min(1.);
+    c.set_source_rgba(1., 1., 1., 0.65 * opacity);
+    c.paint()?;
+    if opacity < 0.5 {
+        c.push_group();
+        slot(edge, TOGGLE).draw(c, || timeline_icon(c))?;
+        let timer = slot(edge, TIMER);
+        if indicator > 0. {
+            active_bar(c, timer, indicator)?;
         }
-        // Repeat a two-pixel checker, leaving alternate pixels transparent.
-        let tile = cairo::ImageSurface::create(cairo::Format::ARgb32, 2, 2)?;
-        let dots = Context::new(&tile)?;
-        dots.set_source_rgb(1., 1., 1.);
-        dots.rectangle(0., 0., 1., 1.);
-        dots.rectangle(1., 1., 1., 1.);
-        dots.fill()?;
-        let pattern = cairo::SurfacePattern::create(tile);
-        pattern.set_extend(cairo::Extend::Repeat);
-        c.set_source(&pattern)?;
-        c.paint()?;
-        for (i, app) in self.apps.iter().enumerate() {
-            let slot = self.slot(i);
-            if matches!(app, App::TomatoTimer) && indicator_opacity > 0. {
-                let gray = 85. / 255.;
-                c.set_source_rgba(gray, gray, gray, indicator_opacity);
-                c.rectangle((slot.0 + slot.2).into(), (slot.1 + 11).into(), 4., 36.);
-                c.fill()?;
-            }
-            slot.draw(c, || match app {
-                App::TomatoTimer => super::tomato_timer::draw_icon(c),
+        timer.draw(c, || super::tomato_timer::draw_icon(c))?;
+        c.pop_group_to_source()?;
+        c.paint_with_alpha(1. - 2. * opacity)?;
+    }
+    if opacity > 0.5 {
+        c.push_group();
+        slot(edge, TOGGLE).draw(c, || {
+            c.set_source_rgb(0., 0., 0.);
+            c.set_line_width(4.);
+            c.move_to(12., 12.);
+            c.line_to(36., 36.);
+            c.move_to(36., 12.);
+            c.line_to(12., 36.);
+            c.stroke()
+        })?;
+        for (source, slot) in filters(edge) {
+            slot.draw(c, || {
+                c.set_source_rgb(0., 0., 0.);
+                source.draw_icon(c, 24., 24., 1.5)
             })?;
         }
-        Ok(())
+        c.pop_group_to_source()?;
+        c.paint_with_alpha(2. * opacity - 1.)?;
     }
+    Ok(())
+}
+
+// Draw after both panels so the marker straddles the divider.
+pub fn draw_filter_indicator(
+    c: &Context,
+    border: Edge,
+    reveal: f64,
+    filter: Option<Source>,
+) -> Result<(), cairo::Error> {
+    if reveal > 0.5 {
+        if let Some((_, slot)) = filters(border).find(|(source, _)| Some(*source) == filter) {
+            let center = slot.1 + slot.3 / 2;
+            let top = center - 18;
+            let bottom = center + 18;
+            c.set_source_rgba(1. / 3., 1. / 3., 1. / 3., (2. * reveal - 1.).min(1.));
+            c.set_line_width(4.);
+            c.move_to(border.at(top).into(), top.into());
+            c.line_to(border.at(bottom).into(), bottom.into());
+            c.stroke()?;
+        }
+    }
+    Ok(())
+}
+
+fn active_bar(c: &Context, Rect(x, y, w, h): Rect, opacity: f64) -> Result<(), cairo::Error> {
+    c.set_source_rgba(1. / 3., 1. / 3., 1. / 3., opacity);
+    c.rectangle((x + w).into(), (y + (h - 36) / 2).into(), 4., 36.);
+    c.fill()
+}
+
+fn timeline_icon(c: &Context) -> Result<(), cairo::Error> {
+    // A little messenger with a stepped tail and three trailing feed lines.
+    c.move_to(16., 10.);
+    for (x, y) in [
+        (40., 10.),
+        (40., 14.),
+        (44., 14.),
+        (44., 30.),
+        (40., 30.),
+        (40., 34.),
+        (26., 34.),
+        (26., 38.),
+        (22., 38.),
+        (22., 42.),
+        (18., 42.),
+        (18., 34.),
+        (16., 34.),
+        (16., 30.),
+        (12., 30.),
+        (12., 14.),
+        (16., 14.),
+    ] {
+        c.line_to(x, y);
+    }
+    c.close_path();
+    c.set_source_rgb(1., 1., 1.);
+    c.set_line_width(8.);
+    c.stroke_preserve()?;
+    c.fill_preserve()?;
+    c.set_source_rgb(0., 0., 0.);
+    c.set_line_width(4.);
+    c.stroke()?;
+    for x in [22., 32.] {
+        c.rectangle(x, 16., 4., 6.);
+        c.rectangle(x, 24., 4., 2.);
+    }
+    c.rectangle(26., 26., 6., 2.);
+    for (x, y) in [(2., 14.), (0., 20.), (4., 26.)] {
+        c.rectangle(x, y, 8. - x, 4.);
+    }
+    c.fill()
 }

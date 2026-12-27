@@ -29,13 +29,50 @@ function refresh(path = '/frame.png', method = 'GET') {
     });
 }
 
+function position(event) {
+    const rect = screenImage.getBoundingClientRect();
+    return {
+        x: Math.floor((event.clientX - rect.left) * 800 / rect.width),
+        y: Math.floor((event.clientY - rect.top) * 480 / rect.height)
+    };
+}
+
+// Combine fast wheel and drag events while the previous frame is in flight.
+let pending;
+function scrollByPixels({x, y}, delta) {
+    if (!delta) return;
+    if (pending) {
+        pending.delta += delta;
+        return;
+    }
+    pending = {delta};
+    frames.finally(() => {
+        const amount = Math.round(pending.delta);
+        pending = null;
+        if (amount) refresh(`/scroll/${x}/${y}/${amount}`, 'POST');
+    });
+}
+
+let drag;
 screenImage.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0) return;
-    const rect = screenImage.getBoundingClientRect();
-    const x = Math.floor((event.clientX - rect.left) * 800 / rect.width);
-    const y = Math.floor((event.clientY - rect.top) * 480 / rect.height);
+    const {x, y} = position(event);
+    drag = {x, y, last: y};
+    screenImage.setPointerCapture(event.pointerId);
     refresh(`/tap/${x}/${y}`, 'POST');
 });
+screenImage.addEventListener('pointermove', event => {
+    if (!event.isPrimary || !drag) return;
+    const {y} = position(event);
+    scrollByPixels(drag, drag.last - y);
+    drag.last = y;
+});
+screenImage.addEventListener('lostpointercapture', () => { drag = null; });
+screenImage.addEventListener('wheel', event => {
+    event.preventDefault();
+    const scale = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? 416 : 480 / screenImage.getBoundingClientRect().height;
+    scrollByPixels(position(event), event.deltaY * scale);
+}, {passive: false});
 document.addEventListener('visibilitychange', () => {
     clearTimeout(timer);
     if (!document.hidden) refresh();

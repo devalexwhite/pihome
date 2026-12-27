@@ -67,3 +67,47 @@ pub fn time_reading(c: &cairo::Context, fonts: &Fonts, time: &str) -> Result<(),
 
     Ok(())
 }
+
+/// The horizontal position of a full-height edge at the top and bottom of the display.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    pub top: i32,
+    pub bottom: i32,
+}
+
+impl Edge {
+    pub fn at(self, y: i32) -> i32 {
+        self.top
+            + ((self.bottom - self.top) as f64 * y as f64 / super::HEIGHT as f64).round() as i32
+    }
+
+    pub fn shifted(self, dx: i32) -> Self {
+        Self {
+            top: self.top + dx,
+            bottom: self.bottom + dx,
+        }
+    }
+
+    // Clip the panel to its moving edge. Its contents follow the slope by row
+    // so lettering and icons stay upright.
+    pub fn draw(
+        self,
+        c: &cairo::Context,
+        width: i32,
+        draw: impl FnOnce(Self) -> Result<(), cairo::Error>,
+    ) -> Result<(), cairo::Error> {
+        let local = self.shifted(-self.top);
+        let h = super::HEIGHT as f64;
+        c.save()?;
+        c.translate(self.top.into(), 0.);
+        c.move_to(0., 0.);
+        c.line_to(width.into(), 0.);
+        c.line_to((local.bottom + width).into(), h);
+        c.line_to(local.bottom.into(), h);
+        c.close_path();
+        c.clip();
+        let result = draw(local);
+        c.restore()?;
+        result
+    }
+}

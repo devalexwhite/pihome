@@ -25,6 +25,14 @@ The clock uses the host’s local time. Both displays animate the landscape at u
 
 For manual use run `mise x rust@stable -- cargo run -- --preview` and open http://127.0.0.1:8480/. Stop with Ctrl+C. Restart after Rust or HTML changes.
 
+## Timeline
+
+Tap the timeline icon at the top right to open the drawer. Tap a source icon to show only its events, then tap it again to restore all events. The close button at the top returns to the launcher.
+
+The drawer opens with the start of the current local hour centered. Drag the list or use a mouse wheel to browse the previous 24 hours and the next 24 hours. Changing filters or reopening the drawer returns to the current hour.
+
+Events use a repeating sample schedule. X, RSS and email appear only in the history. Calendar and weather events also appear ahead of time. Sample weather is independent of the live landscape.
+
 ## Weather landscape
 
 The landscape uses current weather codes and cloud cover from [Open-Meteo](https://open-meteo.com/) for Hilliard, Ohio 43026. The host supplies coordinates from `src/weather.rs` and polls every 15 minutes. Failed requests retry after a minute and leave the last scene in place. The dashboard starts with clear skies while waiting for data.

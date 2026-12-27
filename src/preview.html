@@ -3,21 +3,42 @@
 <title>PiHome Simulator</title>
 <style>
 body { margin:0; display:grid; place-items:center; height:100dvh; background:#202020 }
-img { width:min(100vw, 166.666dvh, 800px); aspect-ratio:5/3 }
+img { touch-action:none; user-select:none; width:min(100vw, 166.666dvh, 800px); aspect-ratio:5/3 }
 </style>
-<img  alt="PiHome dashboard with local time and date" draggable="false">
+<img alt="PiHome dashboard with local time and date" draggable="false">
 <script>
 const screenImage = document.querySelector('img');
 let timer;
-function refresh() {
-    if (!document.hidden) screenImage.src = '/frame.png';
+let frames = Promise.resolve();
+
+// Serialize taps and redraws so a slow frame cannot overwrite a newer action.
+function refresh(path = '/frame.png', method = 'GET') {
+    clearTimeout(timer);
+    let delay = 100;
+    frames = frames.then(async () => {
+        if (document.hidden && method === 'GET') return;
+        const response = await fetch(path, {method, cache: 'no-store', headers: {Accept: 'image/bmp, image/png'}});
+        if (!response.ok) throw new Error(`PiHome returned ${response.status}`);
+        if (response.headers.get('X-Animating') === 'true') delay = 8;
+        const previous = screenImage.src;
+        screenImage.src = URL.createObjectURL(await response.blob());
+        if (previous) URL.revokeObjectURL(previous);
+    }).catch(console.error).finally(() => {
+        clearTimeout(timer);
+        if (!document.hidden) timer = setTimeout(refresh, delay);
+    });
 }
-screenImage.onload = screenImage.onerror = () => {
-    timer = setTimeout(refresh, 100);
-};
+
+screenImage.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const rect = screenImage.getBoundingClientRect();
+    const x = Math.floor((event.clientX - rect.left) * 800 / rect.width);
+    const y = Math.floor((event.clientY - rect.top) * 480 / rect.height);
+    refresh(`/tap/${x}/${y}`, 'POST');
+});
 document.addEventListener('visibilitychange', () => {
     clearTimeout(timer);
-    refresh();
+    if (!document.hidden) refresh();
 });
 refresh();
 </script>

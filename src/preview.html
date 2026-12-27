@@ -1,0 +1,16 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiHome Simulator</title>
+<style>
+body { margin:0; display:grid; place-items:center; height:100dvh; background:#09191c }
+img { width:min(100vw, 166.666dvh, 800px); aspect-ratio:5/3; cursor:pointer; touch-action:manipulation }
+</style>
+<img src="frame/400" alt="PiHome dashboard. Tap to move the sun." draggable="false">
+<script>
+const screenImage = document.querySelector('img');
+screenImage.onclick = event => {
+    const bounds = screenImage.getBoundingClientRect();
+    const x = Math.floor((event.clientX - bounds.left) * screenImage.naturalWidth / bounds.width);
+    screenImage.src = 'frame/' + Math.max(0, Math.min(799, x));
+};
+</script>

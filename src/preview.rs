@@ -1,7 +1,8 @@
-use crate::dashboard;
+use crate::dashboard::Dashboard;
+use chrono::Local;
 use tiny_http::{Header, Response, Server};
 
-pub fn serve() -> Result<(), Box<dyn std::error::Error>> {
+pub fn serve(dashboard: &Dashboard) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server::http("127.0.0.1:8480").map_err(std::io::Error::other)?;
     println!("PiHome preview at http://127.0.0.1:8480/");
     for request in server.incoming_requests() {
@@ -11,14 +12,11 @@ pub fn serve() -> Result<(), Box<dyn std::error::Error>> {
                     .parse::<Header>()
                     .unwrap(),
             )
-        } else if let Some(x) = request
-            .url()
-            .strip_prefix("/frame/")
-            .and_then(|x| x.parse::<u32>().ok())
-            .filter(|&x| x < dashboard::WIDTH)
-        {
+        } else if request.url() == "/frame.png" {
             let mut png = Vec::new();
-            dashboard::render(x)?.write_to_png(&mut png)?;
+            dashboard
+                .render(Local::now().naive_local())?
+                .write_to_png(&mut png)?;
             Response::from_data(png)
                 .with_header("Content-Type: image/png".parse::<Header>().unwrap())
         } else {

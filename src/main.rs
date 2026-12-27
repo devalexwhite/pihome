@@ -1,6 +1,7 @@
 mod dashboard;
 mod preview;
-use dashboard::{HEIGHT, WIDTH};
+use chrono::Local;
+use dashboard::{Dashboard, HEIGHT, WIDTH};
 use sdl2::{
     event::{Event, WindowEvent},
     keyboard::Keycode,
@@ -9,11 +10,13 @@ use sdl2::{
 use std::{env, error::Error, fs::File};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut frame = dashboard::render(WIDTH / 2)?;
+    let dashboard = Dashboard::new()?;
+    let mut now = Local::now();
+    let mut frame = dashboard.render(now.naive_local())?;
     let args: Vec<_> = env::args().skip(1).collect();
     let fullscreen = match args.as_slice() {
         [] => false,
-        [flag] if flag == "--preview" => return preview::serve(),
+        [flag] if flag == "--preview" => return preview::serve(&dashboard),
         [flag] if flag == "--fullscreen" => true,
         [flag, path] if flag == "--screenshot" => {
             frame.write_to_png(&mut File::create(path)?)?;
@@ -39,22 +42,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         canvas.clear();
         canvas.copy(&texture, None, None)?;
         canvas.present();
-        match events.wait_event() {
-            Event::MouseButtonDown { x, .. } if (0..WIDTH as i32).contains(&x) => {
-                frame = dashboard::render(x as u32)?;
-                texture.update(None, &frame.data()?, pitch)?;
-            }
+        let wait_ms = 60_000 - now.timestamp_millis().rem_euclid(60_000);
+        if let Some(
             Event::Quit { .. }
             | Event::KeyDown {
                 keycode: Some(Keycode::Escape),
                 ..
-            } => break,
-            Event::Window {
+            }
+            | Event::Window {
                 win_event: WindowEvent::Close,
                 ..
-            } => break,
-            _ => (),
+            },
+        ) = events.wait_event_timeout(wait_ms as u32)
+        {
+            return Ok(());
         }
+        let next = Local::now();
+        if next.timestamp().div_euclid(60) != now.timestamp().div_euclid(60) {
+            frame = dashboard.render(next.naive_local())?;
+            texture.update(None, &frame.data()?, pitch)?;
+        }
+        now = next;
     }
-    Ok(())
 }

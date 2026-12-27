@@ -1,5 +1,6 @@
 mod dashboard;
 mod preview;
+mod weather;
 use chrono::Local;
 use dashboard::{Dashboard, HEIGHT, WIDTH};
 use sdl2::{
@@ -10,18 +11,52 @@ use sdl2::{
 use std::{env, error::Error, fs::File};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let dashboard = Dashboard::new()?;
-    let mut now = Local::now();
-    let mut frame = dashboard.render(now.naive_local())?;
+    let mut dashboard = Dashboard::new(weather::HILLIARD)?;
     let args: Vec<_> = env::args().skip(1).collect();
-    let fullscreen = match args.as_slice() {
-        [] => false,
-        [flag] if flag == "--preview" => return preview::serve(&dashboard),
-        [flag] if flag == "--fullscreen" => true,
-        [flag, path] if flag == "--screenshot" => {
-            frame.write_to_png(&mut File::create(path)?)?;
+    if let [flag, path, sample @ ..] = args.as_slice() {
+        if flag == "--screenshot" && sample.len() <= 2 {
+            use dashboard::landscape::Conditions;
+            use std::time::Duration;
+            let (conditions, seconds) = match sample.first().map(String::as_str) {
+                None => (
+                    weather::fetch(&weather::HILLIARD).unwrap_or_else(|error| {
+                        eprintln!("Weather unavailable: {error}");
+                        Conditions::default()
+                    }),
+                    0,
+                ),
+                Some("rain") => (Conditions::from_code(63, 95), 4),
+                Some("snow") => (Conditions::from_code(73, 100), 120),
+                Some("storm") => (Conditions::from_code(95, 100), 3),
+                Some("clear") => (Conditions::default(), 0),
+                _ => return Err("Expected clear, rain, snow or storm".into()),
+            };
+            dashboard.update(Duration::ZERO, Some(conditions));
+            dashboard.update(Duration::from_secs(seconds), None);
+            let now = Local::now();
+            let at = if let Some(time) = sample.get(1) {
+                now.with_time(chrono::NaiveTime::parse_from_str(time, "%H:%M")?)
+                    .single()
+                    .ok_or("Invalid or ambiguous local time")?
+            } else {
+                now
+            };
+            dashboard
+                .render(at)?
+                .write_to_png(&mut File::create(path)?)?;
             return Ok(());
         }
+    }
+    let start = std::time::Instant::now();
+    let weather = weather::subscribe(weather::HILLIARD);
+    let mut render = || {
+        dashboard.update(start.elapsed(), weather.try_iter().last());
+        dashboard.render(Local::now())
+    };
+    let fullscreen = match args.as_slice() {
+        [] => false,
+        [flag] if flag == "--preview" => return preview::serve(render),
+        [flag] if flag == "--fullscreen" => true,
         _ => return Err("Usage: pihome [--preview | --fullscreen | --screenshot FILE.png]".into()),
     };
     let sdl = sdl2::init()?;
@@ -35,6 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     canvas.set_logical_size(WIDTH, HEIGHT)?;
     let creator = canvas.texture_creator();
     let mut texture = creator.create_texture_static(PixelFormatEnum::ARGB8888, WIDTH, HEIGHT)?;
+    let mut frame = render()?;
     let pitch = frame.stride() as usize;
     texture.update(None, &frame.data()?, pitch)?;
     let mut events = sdl.event_pump()?;
@@ -42,7 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         canvas.clear();
         canvas.copy(&texture, None, None)?;
         canvas.present();
-        let wait_ms = 60_000 - now.timestamp_millis().rem_euclid(60_000);
+
         if let Some(
             Event::Quit { .. }
             | Event::KeyDown {
@@ -53,15 +89,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 win_event: WindowEvent::Close,
                 ..
             },
-        ) = events.wait_event_timeout(wait_ms as u32)
+        ) = events.wait_event_timeout(100)
         {
             return Ok(());
         }
-        let next = Local::now();
-        if next.timestamp().div_euclid(60) != now.timestamp().div_euclid(60) {
-            frame = dashboard.render(next.naive_local())?;
-            texture.update(None, &frame.data()?, pitch)?;
-        }
-        now = next;
+        frame = render()?;
+        texture.update(None, &frame.data()?, pitch)?;
     }
 }

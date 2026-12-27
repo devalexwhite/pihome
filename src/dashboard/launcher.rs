@@ -6,10 +6,12 @@ use super::{
 use cairo::Context;
 
 const TOGGLE: Rect = Rect(8, 8, 48, 48);
-const TIMER: Rect = Rect(8, HEIGHT as i32 - 60, 48, 56);
+const TIMER: Rect = Rect(8, 360, 48, 56);
+const SETTINGS: Rect = Rect(8, 424, 48, 48);
 
 pub enum Action {
     TomatoTimer,
+    Settings,
     ToggleTimeline,
     Filter(Source),
 }
@@ -28,17 +30,29 @@ fn filters(edge: Edge) -> impl Iterator<Item = (Source, Rect)> {
     })
 }
 
-pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64) -> Option<Action> {
+pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64, settings: bool) -> Option<Action> {
     if slot(edge, TOGGLE).local(x, y).is_some() {
         return Some(Action::ToggleTimeline);
     }
     if reveal < 0.5 {
+        if slot(edge, SETTINGS).local(x, y).is_some() {
+            return Some(Action::Settings);
+        }
         return slot(edge, TIMER).local(x, y).map(|_| Action::TomatoTimer);
+    }
+    if settings {
+        return None;
     }
     filters(edge).find_map(|(source, slot)| slot.local(x, y).map(|_| Action::Filter(source)))
 }
 
-pub fn draw(c: &Context, edge: Edge, indicator: f64, reveal: f64) -> Result<(), cairo::Error> {
+pub fn draw(
+    c: &Context,
+    edge: Edge,
+    indicator: f64,
+    reveal: f64,
+    settings: bool,
+) -> Result<(), cairo::Error> {
     // Repeat a two-pixel checker, leaving alternate pixels transparent.
     let tile = cairo::ImageSurface::create(cairo::Format::ARgb32, 2, 2)?;
     let dots = Context::new(&tile)?;
@@ -62,6 +76,7 @@ pub fn draw(c: &Context, edge: Edge, indicator: f64, reveal: f64) -> Result<(), 
             active_bar(c, timer, indicator)?;
         }
         timer.draw(c, || super::tomato_timer::draw_icon(c))?;
+        slot(edge, SETTINGS).draw(c, || super::settings::icon(c))?;
         c.pop_group_to_source()?;
         c.paint_with_alpha(1. - 2. * opacity)?;
     }
@@ -76,7 +91,7 @@ pub fn draw(c: &Context, edge: Edge, indicator: f64, reveal: f64) -> Result<(), 
             c.line_to(12., 36.);
             c.stroke()
         })?;
-        for (source, slot) in filters(edge) {
+        for (source, slot) in filters(edge).filter(|_| !settings) {
             slot.draw(c, || {
                 c.set_source_rgb(0., 0., 0.);
                 source.draw_icon(c, 24., 24., 1.5)

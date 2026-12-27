@@ -1,0 +1,282 @@
+mod network;
+mod server;
+use crate::dashboard::{timeline::Source, Dashboard};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex,
+    },
+    thread,
+};
+use sunrise::Coordinates;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct Weather {
+    pub location: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub refresh: u64,
+    pub units: String,
+}
+
+impl Default for Weather {
+    fn default() -> Self {
+        let loc = crate::weather::HILLIARD;
+        Self {
+            location: "Hilliard, Ohio".into(),
+            latitude: loc.lat(),
+            longitude: loc.lon(),
+            refresh: 15,
+            units: "F".into(),
+        }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub weather: Weather,
+    pub rss: Vec<String>,
+    pub x: String,
+    pub x_token: String,
+    pub email: bool,
+    pub calendar: bool,
+    pub hey_token: String,
+}
+
+impl Config {
+    fn validate(&self) -> Result<(), &'static str> {
+        let w = &self.weather;
+        if w.location.trim().is_empty()
+            || w.location.len() > 100
+            || w.location.chars().any(char::is_control)
+            || Coordinates::new(w.latitude, w.longitude).is_none()
+            || !matches!(w.refresh, 5 | 15 | 30 | 60)
+            || !matches!(w.units.as_str(), "C" | "F")
+        {
+            return Err("Check the location, interval and units.");
+        }
+        if self.rss.len() > 8
+            || self.rss.iter().any(|link| {
+                url::Url::parse(link).map_or(true, |u| {
+                    u.scheme() != "https"
+                        || u.host().is_none()
+                        || !u.username().is_empty()
+                        || u.password().is_some()
+                })
+            })
+        {
+            return Err("Enter up to eight HTTPS feeds.");
+        }
+        if self.x.len() > 15
+            || !self
+                .x
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || (!self.x.is_empty() && self.x_token.is_empty())
+        {
+            return Err("Enter an X handle and bearer token.");
+        }
+        if [&self.x_token, &self.hey_token]
+            .iter()
+            .any(|s| !s.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err("Check the access token.");
+        }
+        Ok(())
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        self.validate().map_err(io::Error::other)?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        let temp = path.with_extension(format!("{}.tmp", network::secret()));
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temp)?;
+        let result = (|| {
+            file.write_all(&serde_json::to_vec_pretty(self)?)?;
+            file.sync_all()?;
+            fs::rename(&temp, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
+
+    pub fn changed(&self, old: &Self, source: Source) -> bool {
+        match source {
+            Source::Weather => self.weather != old.weather,
+            Source::X => self.x != old.x || self.x_token != old.x_token,
+            Source::Email => self.email != old.email || self.hey_token != old.hey_token,
+            Source::Calendar => self.calendar != old.calendar || self.hey_token != old.hey_token,
+            Source::Rss => self.rss != old.rss,
+        }
+    }
+}
+
+pub type Status = Arc<Mutex<std::collections::BTreeMap<&'static str, String>>>;
+enum Screen {
+    Ready {
+        link: String,
+        wifi: Option<String>,
+        note: String,
+    },
+    Message(&'static str),
+}
+struct Session {
+    _cancel: Sender<()>,
+    screen: Receiver<Screen>,
+}
+
+pub struct Host {
+    path: PathBuf,
+    device: bool,
+    session: Option<Session>,
+    changes: Receiver<Config>,
+    send: Sender<Config>,
+    config: Config,
+    status: Status,
+    sources: crate::sources::Sources,
+    network_lock: Arc<Mutex<()>>,
+}
+
+impl Host {
+    pub fn start(preview: bool) -> io::Result<Self> {
+        let dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))
+            .ok_or(io::Error::other("No config directory"))?;
+        let device = !preview
+            && fs::read_to_string("/proc/device-tree/model")
+                .is_ok_and(|m| m.contains("Raspberry Pi"));
+        let path = dir.join("pihome").join(if device {
+            "settings.json"
+        } else {
+            "simulator.json"
+        });
+        let config: Config = match fs::read(&path) {
+            Ok(raw) => serde_json::from_slice(&raw)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Config::default(),
+            Err(e) => return Err(e),
+        };
+        config.validate().map_err(io::Error::other)?;
+        let (send, changes) = mpsc::channel();
+        let status = Status::default();
+        let sources = crate::sources::Sources::new(&config, status.clone());
+        Ok(Self {
+            path,
+            device,
+            session: None,
+            changes,
+            send,
+            config,
+            status,
+            sources,
+            network_lock: Default::default(),
+        })
+    }
+
+    pub fn update(&mut self, d: &mut Dashboard, elapsed: std::time::Duration) {
+        for next in self.changes.try_iter() {
+            self.sources.change(&self.config, &next, d);
+            self.config = next;
+        }
+        let w = &self.config.weather;
+        d.location = Coordinates::new(w.latitude, w.longitude).unwrap();
+        let weather = self.sources.poll(d);
+        d.update(elapsed, weather);
+    }
+
+    pub fn sync_session(&mut self, d: &mut Dashboard) {
+        if !d.settings_open() {
+            self.session = None;
+            return;
+        }
+        let session = self.session.get_or_insert_with(|| {
+            d.settings = Default::default();
+            let (cancel, stop) = mpsc::channel();
+            let (display, screen) = mpsc::channel();
+            let server = server::Service {
+                path: self.path.clone(),
+                config: self.config.clone(),
+                device: self.device,
+                send: self.send.clone(),
+                status: self.status.clone(),
+            };
+            let lock = self.network_lock.clone();
+            thread::spawn(move || {
+                let _guard = lock.lock().unwrap();
+                if let Err(msg) = server.run(&stop, &display) {
+                    let _ = display.send(Screen::Message(msg));
+                }
+            });
+            Session {
+                _cancel: cancel,
+                screen,
+            }
+        });
+        for screen in session.screen.try_iter() {
+            match screen {
+                Screen::Ready { link, wifi, note } => {
+                    d.settings.show(Some(&link), wifi.as_deref(), note)
+                }
+                Screen::Message(msg) => d.settings.show(None, None, msg.into()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn saves_are_private_and_validation_keeps_last_good_settings() {
+        let path = std::env::temp_dir()
+            .join(network::secret())
+            .join("settings.json");
+        let mut c = Config::default();
+        c.weather.units = "C".into();
+        c.save(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        c.weather.refresh = 0;
+        assert!(c.save(&path).is_err());
+        let saved: Config = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.weather.units, "C");
+        assert_eq!(saved.weather.refresh, 15);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn inputs_are_bounded_and_only_relevant_workers_refresh() {
+        let mut config = Config::default();
+        let old = config.clone();
+        config.weather.latitude = 92.;
+        assert!(config.validate().is_err());
+        config.weather = Weather::default();
+        config.rss.push("file:///etc/passwd".into());
+        assert!(config.validate().is_err());
+        config.rss.clear();
+        config.x = "untrusted&query".into();
+        assert!(config.validate().is_err());
+        config.x.clear();
+        config.hey_token = "a\nb".into();
+        assert!(config.validate().is_err());
+        config.hey_token = "example".into();
+        assert!(config.changed(&old, Source::Email) && config.changed(&old, Source::Calendar));
+        assert!(!config.changed(&old, Source::Weather));
+    }
+}

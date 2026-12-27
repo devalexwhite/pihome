@@ -1,5 +1,7 @@
 mod dashboard;
 mod preview;
+mod settings;
+mod sources;
 mod weather;
 use chrono::Local;
 use dashboard::{Dashboard, HEIGHT, WIDTH};
@@ -25,10 +27,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             use std::time::Duration;
             let (conditions, seconds) = match sample.first().map(String::as_str) {
                 None => (
-                    weather::fetch(&weather::HILLIARD).unwrap_or_else(|error| {
-                        eprintln!("Weather unavailable: {error}");
-                        Conditions::default()
-                    }),
+                    weather::fetch(&settings::Weather::default())
+                        .map(|r| r.0)
+                        .unwrap_or_else(|error| {
+                            eprintln!("Weather unavailable: {error}");
+                            Conditions::default()
+                        }),
                     0,
                 ),
                 Some("rain") => (Conditions::from_code(63, 95), 4),
@@ -54,15 +58,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let start = std::time::Instant::now();
-    let weather = weather::subscribe(weather::HILLIARD);
+    let mut host = settings::Host::start(args == ["--preview"])?;
     let mut render = |input: Option<Input>| {
-        dashboard.update(start.elapsed(), weather.try_iter().last());
+        host.update(&mut dashboard, start.elapsed());
         let now = Local::now();
         match input {
             Some(Input::Tap(x, y)) => dashboard.tap(x, y),
             Some(Input::Scroll(x, y, delta)) => dashboard.scroll(x, y, delta, now),
             None => {}
         }
+        host.sync_session(&mut dashboard);
         dashboard
             .render(now)
             .map(|frame| (frame, dashboard.animating()))

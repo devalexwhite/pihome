@@ -4,8 +4,6 @@ use cairo::{Antialias, Context, Format, ImageSurface};
 pub use light::Light;
 use std::time::Duration;
 
-pub const REFRESH: Duration = Duration::from_secs(15 * 60);
-
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 enum Precipitation {
     #[default]

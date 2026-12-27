@@ -8,7 +8,7 @@ The desktop simulator and Pi use the same Cairo frame displayed through SDL2.
 ## Run
 
 Install stable Rust, curl, pkg-config, SDL2, Cairo and FreeType. On Raspberry Pi OS Desktop the native packages are available with
-`sudo apt install curl build-essential pkg-config libsdl2-dev libcairo2-dev libfreetype6-dev`.
+`sudo apt install curl build-essential pkg-config libsdl2-dev libcairo2-dev libfreetype6-dev libssl-dev`.
 
 - Open the simulator with `cargo run` (or `mise x rust@stable -- cargo run` when using mise without a default Rust version).
 - From the Pi's graphical session run `cargo run --release -- --fullscreen`.
@@ -25,17 +25,36 @@ The clock uses the host’s local time. Both displays animate the landscape at u
 
 For manual use run `mise x rust@stable -- cargo run -- --preview` and open http://127.0.0.1:8480/. Stop with Ctrl+C. Restart after Rust or HTML changes.
 
+## Phone settings
+
+Tap the winking gear below the tomato. Scan the code with a phone on the same Wi-Fi and keep the drawer open while editing. Save applies changes immediately. Closing the drawer or waiting ten minutes ends the session. Reopen it for a new code. The temporary settings server listens on the Wi-Fi IPv4 address on TCP port 8481. The phone needs a direct route to that address.
+
+On the Raspberry Pi, run the native application with NetworkManager, nmcli and systemd available. The desktop user needs permission to manage Wi-Fi and reboot. For shared networking install dnsmasq-base and use a Wi-Fi adapter with access point support. PiHome generates a self-signed HTTPS certificate per session. Check the SHA-256 fingerprint shown on the Pi against the browser certificate details before entering credentials. Use only a trusted network.
+
+If the Pi is offline, opening settings starts a temporary password-protected **PiHome Setup** hotspot. Scan the Wi-Fi code, accept the join prompt, stay connected even without internet, then tap **NEXT** on PiHome and scan the settings code. Under **SYSTEM**, enter the home SSID and password (open or WPA personal) and confirm the switch. PiHome hands credentials to NetworkManager. Rejoin the home Wi-Fi on the phone and scan the new code. If the join fails, check the display for the replacement setup code. The restart control confirms before rebooting the Pi.
+
+The simulator uses HTTP for testing and disables hotspot creation, network changes and restart. Use test data only. With no NetworkManager Wi-Fi address it falls back to loopback, which only works on the simulator host. Settings live in `$XDG_CONFIG_HOME/pihome` (normally `~/.config/pihome`) in separate `settings.json` and `simulator.json` files. Supplied integration tokens are stored in plain text in that owner-only file and are omitted from API responses.
+
+### Sources
+
+- **Weather** · Search for a city or postal code, pick a result, select 5, 15, 30 or 60 minutes and °C or °F, then save. Search and forecasts require internet access.
+- **X** · Supply one public handle and an X API bearer token with recent search access. This requests up to 20 recent posts. API usage may incur charges. Clear the handle to disconnect.
+- **HEY Email and HEY Calendar** · Toggle each independently. Enter a HEY access token under **HEY connection**, or install the [official HEY CLI](https://github.com/basecamp/hey-cli) and run `hey auth login` as the user running PiHome for a refreshable login. Manually supplied tokens need replacing when they expire. The display shows Imbox thread subjects and senders, and calendar events including recurring occurrences.
+- **RSS** · Add up to eight HTTPS RSS or Atom feed URLs, one per line. Entries need a title and a publication or update time.
+
+Integrations refresh every 15 minutes and retry failures after five minutes. The phone shows each source's last update or error. Only configured sources contribute events.
+
 ## Timeline
 
 Tap the timeline icon at the top right to open the drawer. Tap a source icon to show only its events, then tap it again to restore all events. The close button at the top returns to the launcher.
 
 The drawer opens with the start of the current local hour centered. Drag the list or use a mouse wheel to browse the previous 24 hours and the next 24 hours. Changing filters or reopening the drawer returns to the current hour.
 
-Events use a repeating sample schedule. X, RSS and email appear only in the history. Calendar and weather events also appear ahead of time. Sample weather is independent of the live landscape.
+X, RSS and email appear only in the history. Calendar events and hourly forecasts also appear ahead of time. Times use the Pi’s local time zone.
 
 ## Weather landscape
 
-The landscape uses current weather codes and cloud cover from [Open-Meteo](https://open-meteo.com/) for Hilliard, Ohio 43026. The host supplies coordinates from `src/weather.rs` and polls every 15 minutes. Failed requests retry after a minute and leave the last scene in place. The dashboard starts with clear skies while waiting for data.
+The landscape uses current weather codes and cloud cover from [Open-Meteo](https://open-meteo.com/) for the selected location. Defaults are Hilliard, Ohio 43026, Fahrenheit and a 15-minute refresh interval. Failed requests retry after a minute and leave the last scene in place. The dashboard starts with clear skies while waiting for data.
 
 Cloud motion, rain splashes, lightning timing and snow depth are visual simulations. Snow builds over two minutes and melts over ten minutes after snowfall stops. Depth resets on restart.
 

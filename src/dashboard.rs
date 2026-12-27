@@ -1,6 +1,8 @@
 mod clock;
+mod drawer;
 mod launcher;
-mod timeline;
+pub mod settings;
+pub mod timeline;
 mod tomato_timer;
 use launcher::Action;
 use std::time::Duration;
@@ -63,10 +65,13 @@ pub const HEIGHT: u32 = 480;
 
 pub struct Dashboard {
     slide: Slide,
-    timeline: Timeline,
+    drawer: drawer::Drawer,
+    pub settings: settings::Settings,
+    show_settings: bool,
+    pub timeline: Timeline,
     timer: Option<TomatoTimer>,
     elapsed: Duration,
-    location: Coordinates,
+    pub location: Coordinates,
     fonts: ui::Fonts,
     landscape: landscape::Landscape,
 }
@@ -75,6 +80,9 @@ impl Dashboard {
     pub fn new(location: Coordinates) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             slide: Slide::default(),
+            drawer: Default::default(),
+            settings: Default::default(),
+            show_settings: false,
             timeline: Timeline::default(),
             timer: None,
             elapsed: Duration::ZERO,
@@ -104,7 +112,7 @@ impl Dashboard {
         } else {
             Duration::ZERO
         };
-        self.timeline.animating(self.elapsed)
+        self.drawer.animating(self.elapsed)
             || self.slide.position != target
             || self
                 .timer
@@ -113,7 +121,7 @@ impl Dashboard {
     }
 
     fn launcher_bounds(&self) -> (Edge, f64) {
-        let (top, bottom) = self.timeline.reveal(self.elapsed);
+        let (top, bottom) = self.drawer.reveal(self.elapsed);
         let left =
             |progress: f64| WIDTH as i32 - 64 - (progress * DRAWER_WIDTH as f64).round() as i32;
         (
@@ -129,8 +137,14 @@ impl Dashboard {
         let (bar, reveal) = self.launcher_bounds();
         let left = bar.at(y);
         if (left..left + 64).contains(&x) {
-            match launcher::tap(x, y, bar, reveal) {
-                Some(Action::ToggleTimeline) => self.timeline.toggle(self.elapsed),
+            match launcher::tap(x, y, bar, reveal, self.show_settings) {
+                Some(action @ (Action::ToggleTimeline | Action::Settings)) => {
+                    if !self.drawer.open {
+                        self.show_settings = matches!(action, Action::Settings);
+                        self.timeline.reset();
+                    }
+                    self.drawer.toggle(self.elapsed)
+                }
                 Some(Action::Filter(source)) => self.timeline.toggle_filter(source),
                 Some(Action::TomatoTimer) => {
                     self.slide.opening = !self.slide.opening;
@@ -140,6 +154,8 @@ impl Dashboard {
                 }
                 None => {}
             }
+        } else if self.settings_open() && x >= left + 64 {
+            self.settings.tap(x - left - 64, y);
         } else if x < left && self.slide.opening {
             if let Some(timer) = &mut self.timer {
                 let bounds = self.slide.timer_bounds(timer, bar.top.min(bar.bottom));
@@ -150,9 +166,16 @@ impl Dashboard {
         }
     }
 
+    pub fn settings_open(&self) -> bool {
+        self.show_settings && self.drawer.open
+    }
     pub fn scroll(&mut self, x: i32, y: i32, delta: i32, now: DateTime<Local>) {
         let (bar, _) = self.launcher_bounds();
-        if (0..HEIGHT as i32).contains(&y) && (bar.at(y) + 64..WIDTH as i32).contains(&x) {
+        if !self.show_settings
+            && self.drawer.open
+            && (0..HEIGHT as i32).contains(&y)
+            && (bar.at(y) + 64..WIDTH as i32).contains(&x)
+        {
             self.timeline.scroll(y, delta, now);
         }
     }
@@ -177,14 +200,20 @@ impl Dashboard {
             })?;
         }
         bar.draw(&c, 64, |edge| {
-            launcher::draw(&c, edge, self.slide.progress(), reveal)
+            launcher::draw(&c, edge, self.slide.progress(), reveal, self.show_settings)
         })?;
         if reveal > 0. {
             let border = bar.shifted(64);
             border.draw(&c, WIDTH as i32, |edge| {
-                self.timeline.draw(&c, &self.fonts, edge, now)
+                if self.show_settings {
+                    self.settings.draw(&c, &self.fonts, edge)
+                } else {
+                    self.timeline.draw(&c, &self.fonts, edge, now)
+                }
             })?;
-            launcher::draw_filter_indicator(&c, border, reveal, self.timeline.filter)?;
+            if !self.show_settings {
+                launcher::draw_filter_indicator(&c, border, reveal, self.timeline.filter)?;
+            }
         }
         Ok(frame)
     }
@@ -193,6 +222,22 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gear_uses_the_common_drawer_without_timeline_filters() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        d.tap(768, 448);
+        assert!(d.settings_open() && d.timer.is_none());
+        d.update(SLIDE, None);
+        assert_eq!(d.launcher_bounds().0.top, 336);
+        d.tap(368, 224);
+        assert_eq!(d.timeline.filter, None);
+        d.tap(368, 32);
+        assert!(!d.settings_open());
+        d.update(SLIDE * 2, None);
+        d.tap(768, 32);
+        assert!(d.drawer.open && !d.settings_open());
+    }
+
     #[test]
     fn timeline_follows_launcher_and_replaces_the_app_targets() {
         use timeline::Source;
@@ -229,7 +274,7 @@ mod tests {
     #[test]
     fn timer_finishes_and_can_restart_beside_the_timeline() {
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
-        d.tap(768, 448);
+        d.tap(768, 388);
         d.update(SLIDE, None);
         d.tap(232, 428);
         d.tap(768, 32);
@@ -246,7 +291,7 @@ mod tests {
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
         d.tap(768, 240);
         assert!(d.timer.is_none());
-        d.tap(768, 448);
+        d.tap(768, 388);
         assert!(d.animating());
         d.update(SLIDE / 2, None);
         let timer = d.timer.as_ref().unwrap();
@@ -254,19 +299,19 @@ mod tests {
             d.slide.timer_bounds(timer, d.launcher_bounds().0.top).1,
             438
         );
-        d.tap(768, 448);
+        d.tap(768, 388);
         assert!(!d.slide.opening);
         d.update(SLIDE, None);
         assert!(!d.animating());
         assert!(d.timer.is_none());
-        d.tap(768, 448);
+        d.tap(768, 388);
         d.update(SLIDE * 2, None);
         d.tap(672, 48);
         assert!(d.slide.opening);
         d.tap(232, 428);
         d.update(SLIDE * 2 + Duration::from_secs(1500), None);
         assert!(d.timer.as_ref().unwrap().finished());
-        d.tap(768, 448);
+        d.tap(768, 388);
         d.update(SLIDE * 3 + Duration::from_secs(1500), None);
         assert!(d.timer.is_none());
     }

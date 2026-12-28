@@ -309,6 +309,8 @@ impl Service {
                 "calendar":self.config.calendar,
                 "rss":self.config.rss,
                 "hasHey":!self.config.hey_token.is_empty(),
+                "hasVerseByDawn":!self.config.verse_by_dawn_token.is_empty(),
+                "verseByDawnUrl":self.config.verse_by_dawn_url,
                 "t3":self.t3_list(),
                 "t3OAuthSupported":self.device || network.ip.is_loopback(),
                 "ssid":network.ssid,
@@ -324,8 +326,10 @@ impl Service {
                     return Err("Missing weather settings");
                 }
                 let forget = v["forgetHey"] == true;
+                let forget_vbd = v["forgetVerseByDawn"] == true;
                 let chess = v.get("chess").is_some();
                 let automatic = v.get("automatic_updates").is_some();
+                let vbd_url_present = v.get("verse_by_dawn_url").is_some();
                 let mut next: Config = serde_json::from_value(v).map_err(|_| "Invalid settings")?;
                 if !chess {
                     next.chess = self.config.chess;
@@ -338,6 +342,16 @@ impl Service {
                 } else if next.hey_token.is_empty() {
                     next.hey_token = self.config.hey_token.clone()
                 }
+                if forget_vbd {
+                    next.verse_by_dawn_token.clear();
+                } else if next.verse_by_dawn_token.is_empty() {
+                    next.verse_by_dawn_token = self.config.verse_by_dawn_token.clone();
+                }
+                if !vbd_url_present {
+                    next.verse_by_dawn_url = self.config.verse_by_dawn_url.clone();
+                } else {
+                    next.verse_by_dawn_url = next.verse_by_dawn_url.trim().to_owned();
+                }
                 next.t3_endpoints = self.config.t3_endpoints.clone();
                 next.widgets = self.config.widgets.clone();
                 next.validate()?;
@@ -346,7 +360,10 @@ impl Service {
                 self.send
                     .send(self.config.clone())
                     .map_err(|_| "Dashboard closed")?;
-                Ok(json!({"hasHey":!self.config.hey_token.is_empty()}))
+                Ok(json!({
+                    "hasHey":!self.config.hey_token.is_empty(),
+                    "hasVerseByDawn":!self.config.verse_by_dawn_token.is_empty()
+                }))
             }
             "/t3/start" => {
                 let raw_url = v["url"].as_str().unwrap_or("");

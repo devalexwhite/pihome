@@ -6,6 +6,7 @@ pub mod settings;
 pub mod t3;
 pub mod timeline;
 mod tomato_timer;
+pub mod verse;
 pub mod widgets;
 use launcher::Action;
 use std::time::Duration;
@@ -80,6 +81,7 @@ pub struct Dashboard {
     slide: Slide,
     pub chess: chess::Module,
     pub t3: t3::Module,
+    pub verse: verse::Module,
     drawer: drawer::Drawer,
     pub settings: settings::Settings,
     show_settings: bool,
@@ -101,6 +103,7 @@ impl Dashboard {
             slide: Slide::default(),
             chess: Default::default(),
             t3: Default::default(),
+            verse: Default::default(),
             drawer: Default::default(),
             settings: Default::default(),
             show_settings: false,
@@ -145,6 +148,11 @@ impl Dashboard {
             .panel_bounds(self.layout.get(&Widget::T3).map(|p| (p.x, p.y)))
     }
 
+    fn verse_bounds(&self) -> Rect {
+        self.verse
+            .panel_bounds(self.layout.get(&Widget::VerseByDawn).map(|p| (p.x, p.y)))
+    }
+
     fn chess_bounds(&self) -> Rect {
         let anchor = self.layout.get(&Widget::Chess).copied().unwrap_or_else(|| {
             // Give the clock a full module gap, yielding it as the timer slides in.
@@ -167,6 +175,7 @@ impl Dashboard {
             Widget::Clock => (clock::WIDTH as i32, clock::HEIGHT as i32),
             Widget::TomatoTimer => (240, 68),
             Widget::T3 => self.t3.panel_size(),
+            Widget::VerseByDawn => self.verse.panel_size(),
         }
     }
 
@@ -176,6 +185,7 @@ impl Dashboard {
         self.timeline.update(elapsed);
         self.chess.update(elapsed);
         self.t3.update(elapsed);
+        self.verse.update(elapsed);
         if !self.slide.opening && self.slide.position.is_zero() {
             self.timer = None;
         }
@@ -185,8 +195,10 @@ impl Dashboard {
             }
         }
         if let Some(drag) = &mut self.drag {
-            if drag.update(elapsed) == Some(Widget::T3) {
-                self.t3.cancel_press();
+            match drag.update(elapsed) {
+                Some(Widget::T3) => self.t3.cancel_press(),
+                Some(Widget::VerseByDawn) => self.verse.cancel_press(),
+                _ => {}
             }
         }
         self.landscape.update(elapsed, weather);
@@ -201,6 +213,7 @@ impl Dashboard {
         self.drawer.animating(self.elapsed)
             || (self.drawer.open && !self.show_settings && self.timeline.animating())
             || self.t3.animating()
+            || self.verse.animating()
             || self.chess.animating()
             || self.slide.position != target
             || self.drag.is_some()
@@ -230,6 +243,10 @@ impl Dashboard {
             self.t3.tap_modal(x, y);
             return;
         }
+        if self.verse.modal() {
+            self.verse.tap_modal(x, y);
+            return;
+        }
         let (bar, reveal) = self.launcher_bounds();
         if self.chess_bounds().local(x, y).is_none() {
             self.chess.close_menu();
@@ -246,6 +263,7 @@ impl Dashboard {
                 }
                 Some(Action::Refresh) => self.timeline.refresh(self.elapsed),
                 Some(Action::Filter(source)) => self.timeline.toggle_filter(source),
+                Some(Action::VerseByDawn) => self.verse.toggle(),
                 Some(Action::Chess) => self.chess.toggle(),
                 Some(Action::T3) => self.t3.toggle(),
                 Some(Action::TomatoTimer) => {
@@ -316,6 +334,17 @@ impl Dashboard {
                 self.drag = Some(DragState::arm(Widget::T3, self.elapsed, x, y, t3_bounds));
                 return;
             }
+            let verse_bounds = self.verse_bounds();
+            if self.verse.tap_panel_in(verse_bounds, x, y) {
+                self.drag = Some(DragState::arm(
+                    Widget::VerseByDawn,
+                    self.elapsed,
+                    x,
+                    y,
+                    verse_bounds,
+                ));
+                return;
+            }
             let clock_bounds = self.clock_bounds();
             if clock_bounds.local(x, y).is_some() {
                 self.drag = Some(DragState::arm(
@@ -356,6 +385,7 @@ impl Dashboard {
                         Widget::Clock => (clock::WIDTH as i32, clock::HEIGHT as i32),
                         Widget::TomatoTimer => (240, 68),
                         Widget::T3 => self.t3.panel_size(),
+                        Widget::VerseByDawn => self.verse.panel_size(),
                     };
                     let p = widgets::clamp(x - *offset_x, y - *offset_y, w, h);
                     *wx = p.x;
@@ -393,6 +423,7 @@ impl Dashboard {
         let chess = self.chess_bounds();
         self.chess.release(x - chess.0, y - chess.1);
         let t3_bounds = self.t3_bounds();
+        let verse_bounds = self.verse_bounds();
         match self.drag.take() {
             Some(DragState::Dragging {
                 widget,
@@ -412,6 +443,7 @@ impl Dashboard {
                 self.layout.insert(widget, p);
                 self.layout_dirty = true;
                 self.t3.cancel_press();
+                self.verse.cancel_press();
             }
             Some(DragState::Pending {
                 widget,
@@ -437,9 +469,13 @@ impl Dashboard {
                     }
                 }
                 Widget::T3 => self.t3.release_in(t3_bounds, x, y),
+                Widget::VerseByDawn => self.verse.release_in(verse_bounds, x, y),
                 Widget::Clock | Widget::Chess => {}
             },
-            None => self.t3.release_in(t3_bounds, x, y),
+            None => {
+                self.t3.release_in(t3_bounds, x, y);
+                self.verse.release_in(verse_bounds, x, y);
+            }
         }
     }
 
@@ -453,6 +489,10 @@ impl Dashboard {
     pub fn scroll(&mut self, x: i32, y: i32, delta: i32, now: DateTime<Local>) {
         if self.t3.modal() {
             self.t3.scroll(delta);
+            return;
+        }
+        if self.verse.modal() {
+            self.verse.scroll(delta);
             return;
         }
         let (bar, reveal) = self.launcher_bounds();
@@ -498,6 +538,10 @@ impl Dashboard {
                 self.t3
                     .draw_panel_at(&c, &self.fonts, dark, self.t3_bounds())?;
             }
+            if !finished && dragging.map(|d| d.0) != Some(Widget::VerseByDawn) {
+                self.verse
+                    .draw_panel_at(&c, &self.fonts, dark, self.verse_bounds())?;
+            }
             if dragging.map(|d| d.0) != Some(Widget::TomatoTimer) {
                 if let Some(timer) = &self.timer {
                     let bounds = self.slide.timer_bounds(
@@ -529,6 +573,7 @@ impl Dashboard {
                 Widget::Chess => self.chess.draw(&c, &self.fonts),
                 Widget::Clock => clock::draw(&c, &self.fonts, now.naive_local(), dark),
                 Widget::T3 => self.t3.draw_panel_local(&c, &self.fonts, dark, w),
+                Widget::VerseByDawn => self.verse.draw_panel_local(&c, &self.fonts, dark, w, h),
                 Widget::TomatoTimer => {
                     if let Some(timer) = &self.timer {
                         timer.draw(&c, &self.fonts, self.elapsed, dark, w)
@@ -542,7 +587,11 @@ impl Dashboard {
             launcher::draw(
                 &c,
                 edge,
-                [self.slide.progress(), self.chess.progress()],
+                [
+                    self.slide.progress(),
+                    self.chess.progress(),
+                    self.verse.progress(),
+                ],
                 self.t3.open,
                 reveal,
                 self.show_settings,
@@ -563,6 +612,7 @@ impl Dashboard {
             }
         }
         self.t3.draw_modal(&c, &self.fonts)?;
+        self.verse.draw_modal(&c, &self.fonts)?;
         Ok(frame)
     }
 }
@@ -785,5 +835,36 @@ mod tests {
         d.update(Duration::from_secs(3), None);
         let after = d.t3_bounds();
         assert_eq!((after.0, after.1), (80, 120));
+    }
+
+    #[test]
+    fn verse_widget_toggles_drags_and_filters_timeline() {
+        use timeline::Source;
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        let now = Local::now();
+        // Tap Verse by Dawn launcher slot (y = 192..240)
+        d.tap(768, 216);
+        d.release(768, 216);
+        assert!(d.verse.open);
+        d.update(Duration::from_millis(200), None);
+        let before = d.verse_bounds();
+        assert_eq!(before.0, 352);
+        assert_eq!(before.1, 16);
+
+        // Hold and drag Verse widget
+        d.tap(before.0 + 40, before.1 + 24);
+        d.update(Duration::from_millis(200) + widgets::HOLD_DURATION, None);
+        d.pointer_move(240, 180, now);
+        d.release(240, 180);
+        let saved = d.take_layout_change().unwrap();
+        assert!(saved.contains_key(&Widget::VerseByDawn));
+
+        // Open timeline and tap VerseByDawn filter slot (y = 200..248)
+        d.tap(768, 32);
+        d.update(Duration::from_secs(2), None);
+        d.tap(368, 224);
+        assert_eq!(d.timeline.filter, Some(Source::VerseByDawn));
+        d.tap(368, 224);
+        assert_eq!(d.timeline.filter, None);
     }
 }

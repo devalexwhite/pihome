@@ -57,6 +57,9 @@ pub struct Config {
     pub email: bool,
     pub calendar: bool,
     pub hey_token: String,
+    pub verse_by_dawn_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verse_by_dawn_url: String,
     pub t3_endpoints: Vec<T3Endpoint>,
     #[serde(default, skip_serializing_if = "Layout::is_empty")]
     pub widgets: Layout,
@@ -72,6 +75,8 @@ impl Default for Config {
             email: false,
             calendar: false,
             hey_token: String::new(),
+            verse_by_dawn_token: String::new(),
+            verse_by_dawn_url: String::new(),
             t3_endpoints: Vec::new(),
             widgets: Layout::new(),
         }
@@ -135,6 +140,17 @@ impl Config {
         if !self.hey_token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("Check the access token.");
         }
+        if self.verse_by_dawn_token.len() > 256
+            || !self
+                .verse_by_dawn_token
+                .bytes()
+                .all(|b| b.is_ascii_graphic())
+        {
+            return Err("Check the Verse by Dawn token.");
+        }
+        if !crate::verse_by_dawn::valid_base_url(&self.verse_by_dawn_url) {
+            return Err("Check the Verse by Dawn URL.");
+        }
         if self.t3_endpoints.len() > 8
             || self.t3_endpoints.iter().any(|e| {
                 !valid_mcp_url(&e.url)
@@ -166,6 +182,10 @@ impl Config {
             Source::Email => self.email != old.email || self.hey_token != old.hey_token,
             Source::Calendar => self.calendar != old.calendar || self.hey_token != old.hey_token,
             Source::Rss => self.rss != old.rss,
+            Source::VerseByDawn => {
+                self.verse_by_dawn_token != old.verse_by_dawn_token
+                    || self.verse_by_dawn_url != old.verse_by_dawn_url
+            }
         }
     }
 }
@@ -267,6 +287,10 @@ impl Host {
             Err(e) => eprintln!("Chess load failed: {e}"),
         }
         d.chess.configure(self.config.chess);
+        if !self.config.verse_by_dawn_token.is_empty() {
+            d.verse.set_loading();
+            d.verse.open = true;
+        }
         d.set_layout(self.config.widgets.clone());
     }
 
@@ -442,5 +466,31 @@ mod tests {
 
         c.widgets.insert(Widget::Clock, Point { x: 999, y: 80 });
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn verse_by_dawn_settings_persist_validate_and_trigger_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let old = Config::default();
+        let mut c = old.clone();
+        c.verse_by_dawn_token = "vbd_test_123".into();
+        c.verse_by_dawn_url = "https://versebydawn.com".into();
+        c.save(&path).unwrap();
+
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.verse_by_dawn_token, "vbd_test_123");
+        assert_eq!(loaded.verse_by_dawn_url, "https://versebydawn.com");
+        assert!(loaded.changed(&old, Source::VerseByDawn));
+        assert!(!loaded.changed(&old, Source::Weather));
+        assert!(!loaded.changed(&old, Source::Email));
+
+        let mut bad = loaded.clone();
+        bad.verse_by_dawn_token = "vbd_bad token".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad_url = loaded;
+        bad_url.verse_by_dawn_url = "http://example.com".into();
+        assert!(bad_url.validate().is_err());
     }
 }

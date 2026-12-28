@@ -4,6 +4,7 @@ mod preview;
 mod settings;
 mod sources;
 mod t3;
+mod verse_by_dawn;
 mod weather;
 use chrono::Local;
 use dashboard::{Dashboard, HEIGHT, WIDTH};

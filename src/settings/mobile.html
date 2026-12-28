@@ -539,6 +539,30 @@
         </div>
       </details>
       <details>
+        <summary>
+          <span>Verse by Dawn<output data-source="Verse by Dawn"></output></span>
+        </summary>
+        <div class="group">
+          <p>
+            Show the daily verse widget and reading plan reminders. Create a personal API token
+            (<code>vbd_…</code>) in your Verse by Dawn account.
+          </p>
+          <label for="vbdToken">API token</label
+          ><input type="password" id="vbdToken" autocomplete="off" />
+          <label class="row" id="forgetVbdRow"
+            >Remove saved token<input type="checkbox" id="forgetVbd"
+          /></label>
+          <label for="vbdUrl">API base URL <small style="display: inline">(optional)</small></label>
+          <input
+            type="url"
+            id="vbdUrl"
+            placeholder="https://versebydawn.com"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+        </div>
+      </details>
+      <details>
         <summary>HEY connection</summary>
         <div class="group">
           <p>
@@ -815,6 +839,10 @@
       $("forgetRow").hidden = !c.hasHey;
       $("forgetHey").checked = false;
       $("heyToken").value = "";
+      $("vbdToken").placeholder = c.hasVerseByDawn ? "Saved · enter to replace" : "vbd_…";
+      $("forgetVbdRow").hidden = !c.hasVerseByDawn;
+      $("forgetVbd").checked = false;
+      $("vbdToken").value = "";
     }
     async function status() {
       if (ended || document.hidden) return;
@@ -836,6 +864,9 @@
           automatic_updates: $("automaticUpdates").checked,
           hey_token: $("heyToken").value.trim(),
           forgetHey: $("forgetHey").checked,
+          verse_by_dawn_token: $("vbdToken").value.trim(),
+          forgetVerseByDawn: $("forgetVbd").checked,
+          verse_by_dawn_url: $("vbdUrl").value.trim(),
           email: $("email").checked,
           calendar: $("calendar").checked,
           rss: feedUrls(),
@@ -941,6 +972,7 @@
       $("email").checked = c.email;
       $("calendar").checked = c.calendar;
       $("rss").value = c.rss.join("\n");
+      $("vbdUrl").value = c.verseByDawnUrl || "";
       $("network").textContent = c.ssid;
       $("deviceNote").textContent = c.device
         ? "After joining, reconnect your phone and scan the new code."
@@ -948,7 +980,7 @@
       for (const el of all("#join input,#join button,#restart")) el.disabled = !c.device;
       updates(c);
       $("privacy").textContent = c.device
-        ? "The HEY token is stored on this Pi."
+        ? "API tokens are stored privately on this Pi."
         : "HTTP preview · Use test data only.";
       $("main").hidden = false;
       if (c.hotspot) tab("system");

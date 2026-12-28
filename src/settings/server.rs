@@ -305,6 +305,7 @@ impl Service {
             "/load" => Ok(json!({
                 "weather":self.config.weather,
                 "chess":self.config.chess,
+                "freecell":self.config.freecell,
                 "email":self.config.email,
                 "calendar":self.config.calendar,
                 "rss":self.config.rss,
@@ -327,10 +328,14 @@ impl Service {
                 }
                 let forget = v["forgetHey"] == true;
                 let forget_vbd = v["forgetVerseByDawn"] == true;
+                let freecell = v.get("freecell").is_some();
                 let chess = v.get("chess").is_some();
                 let automatic = v.get("automatic_updates").is_some();
                 let vbd_url_present = v.get("verse_by_dawn_url").is_some();
                 let mut next: Config = serde_json::from_value(v).map_err(|_| "Invalid settings")?;
+                if !freecell {
+                    next.freecell = self.config.freecell;
+                }
                 if !chess {
                     next.chess = self.config.chess;
                 }

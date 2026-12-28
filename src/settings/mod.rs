@@ -2,7 +2,9 @@ mod automatic;
 mod network;
 mod server;
 mod update;
-use crate::dashboard::{chess, timeline::Source, widgets::Layout, Dashboard, HEIGHT, WIDTH};
+use crate::dashboard::{
+    chess, freecell, timeline::Source, widgets::Layout, Dashboard, HEIGHT, WIDTH,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -53,6 +55,7 @@ pub struct Config {
     pub automatic_updates: bool,
     pub weather: Weather,
     pub chess: chess::Preferences,
+    pub freecell: freecell::Preferences,
     pub rss: Vec<String>,
     pub email: bool,
     pub calendar: bool,
@@ -71,6 +74,7 @@ impl Default for Config {
             automatic_updates: true,
             weather: Weather::default(),
             chess: Default::default(),
+            freecell: Default::default(),
             rss: Vec::new(),
             email: false,
             calendar: false,
@@ -287,6 +291,16 @@ impl Host {
             Err(e) => eprintln!("Chess load failed: {e}"),
         }
         d.chess.configure(self.config.chess);
+        match fs::read(self.path.with_extension("freecell.json")) {
+            Ok(bytes) => {
+                if !serde_json::from_slice(&bytes).is_ok_and(|saved| d.freecell.restore(saved)) {
+                    eprintln!("Ignoring invalid FreeCell save");
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => eprintln!("FreeCell load failed: {e}"),
+        }
+        d.freecell.configure(self.config.freecell);
         if !self.config.verse_by_dawn_token.is_empty() {
             d.verse.set_loading();
             d.verse.open = true;
@@ -300,6 +314,13 @@ impl Host {
             d.chess.save_error = result.is_err();
             if let Err(error) = result {
                 eprintln!("Chess save failed: {error}");
+            }
+        }
+        if let Some(game) = d.freecell.take_save() {
+            let result = save_json(game, &self.path.with_extension("freecell.json"));
+            d.freecell.save_error = result.is_err();
+            if let Err(error) = result {
+                eprintln!("FreeCell save failed: {error}");
             }
         }
         if let Some(widgets) = d.take_layout_change() {
@@ -319,6 +340,7 @@ impl Host {
                 let _ = next.save(&self.path);
             }
             d.chess.configure(next.chess);
+            d.freecell.configure(next.freecell);
             self.sources.change(&self.config, &next, d);
             self.config = next;
         }
@@ -400,6 +422,24 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(saved.get("x").is_none() && saved.get("x_token").is_none());
         assert!(Config::load(&path).unwrap() == config);
+    }
+
+    #[test]
+    fn freecell_phone_settings_round_trip_and_default_for_existing_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("simulator.json");
+        let old: Config =
+            serde_json::from_str(r#"{"chess":{"difficulty":"easy","color":"black"}}"#).unwrap();
+        assert!(old.freecell == Default::default());
+        let mut updated = old.clone();
+        updated.freecell = serde_json::from_value(serde_json::json!({
+            "mode": "drag", "auto": false, "left": true, "undo": 3, "blend": true
+        }))
+        .unwrap();
+        updated.save(&path).unwrap();
+        let saved = Config::load(&path).unwrap();
+        assert!(saved == updated && saved.freecell != old.freecell);
+        assert!(saved.chess == old.chess);
     }
 
     #[test]

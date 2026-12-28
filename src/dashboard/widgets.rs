@@ -14,6 +14,7 @@ const PAD: i32 = 12;
 pub enum Widget {
     Clock,
     Chess,
+    FreeCell,
     TomatoTimer,
     T3,
     VerseByDawn,

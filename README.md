@@ -41,7 +41,7 @@ For manual use run `mise x rust@stable -- cargo run -- --preview` and open http:
 
 ## Apps
 
-Tap the smiling pocket at the bottom right to open Apps. Tap an icon or its name to show or hide Chess, Tomato Timer, Verse by Dawn or T3 Code. A light grey underline marks each visible widget. Tap the X to return to the dashboard.
+Tap the smiling pocket at the bottom right to open Apps. Tap an icon or its name to show or hide Chess, FreeCell, Tomato Timer, Verse by Dawn or T3 Code. A light grey underline marks each visible widget. Tap the X to return to the dashboard.
 
 The launcher keeps up to three shortcuts above the pocket, newest first. Tap a shortcut to close its widget. Opening a fourth app drops the oldest shortcut and leaves its widget running. The clock stays on the dashboard and always leaves all three slots available.
 
@@ -50,6 +50,18 @@ The launcher keeps up to three shortcuts above the pocket, newest first. Tap a s
 In Apps, tap the knight to play Pip. Tap a piece to see its legal moves, then tap a destination or drag the piece. Tap Pip to **Maximize**, **Restore** or **Restart**. Hold the lower player strip to reposition the compact board. The knight hides the game and brings it back. PiHome saves each move locally, including whose turn it is, so play can continue after the app closes.
 
 Under **Phone settings → Chess**, choose Easy, Medium or Hard and play as White or Black. Save to apply difficulty to the next search. Changing color leaves games in progress intact. Restart from Pip’s menu to use the new color. The bundled chess-rs engine plays offline.
+
+## FreeCell
+
+In Apps, tap the playing cards. Build each suit from ace to king at the top right. The four spaces at the top left hold one card each. Stack cards in descending order, alternating black and red. Hearts and diamonds have gray faces. Any card can start an empty column. A run can move together when there are enough spare cells and empty columns to move it one card at a time.
+
+Tap a card to see legal destinations, then tap a destination or drag the card. Pick the highest card of a run to move the group. Double-tap for a quick move. Press a buried card that cannot move to highlight its rank. **Undo** returns to the position before your move, including any cards sent home automatically.
+
+Tap Clover, the rabbit in the hat, to maximize, restore, replay the current deal, start a new one or choose a number from 1 to 2,097,151. Clover also keeps your win and loss totals. Leaving a played deal for a different one counts as a loss. Restarting the same deal or hiding the widget does not. Hold the footer to reposition the compact board. PiHome saves the deal and undo history locally after each turn.
+
+**Phone settings → FreeCell** controls tap shortcuts, undo depth and placement, automatic moves, low-move warnings, deal order, confirmations, red suit shading and card transparency.
+
+The [Palm release of Acid FreeCell](https://palmdb.net/app/acid-freecell) documents these play options in its built-in help. It also offered sound, animation controls, a battery reading, detailed statistics and custom backgrounds. PiHome uses its own artwork, motion and landscape. Its numbered shuffle is repeatable within PiHome. Palm deal numbers may differ. The [FreeCell FAQ](https://www.solitairelaboratory.com/fcfaq.html) explains sequence moves and safe play to the foundations.
 
 ## T3 Code sessions
 

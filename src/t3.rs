@@ -1,6 +1,9 @@
 // T3's CLI is project-scoped. Use its v2 read model for a single snapshot
 // across projects, and leave all writes to the running T3 service.
-use crate::dashboard::t3::{Action, Chat, Question, Reply, Session, State};
+use crate::{
+    dashboard::t3::{Action, Chat, Question, Reply, Session, State},
+    settings::T3Endpoint,
+};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::{
@@ -12,27 +15,40 @@ use std::{
     thread,
 };
 
+pub use linked::{oauth_finish, oauth_start, PendingOAuth};
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+enum Job {
+    Action(Action),
+    Endpoints(Vec<T3Endpoint>),
+}
+
 pub struct Host {
-    jobs: mpsc::Sender<Action>,
+    jobs: mpsc::Sender<Job>,
     replies: mpsc::Receiver<Reply>,
+    endpoints: Vec<T3Endpoint>,
 }
 impl Host {
-    pub fn new() -> Self {
+    pub fn new(initial: Vec<T3Endpoint>) -> Self {
         let (jobs, rx) = mpsc::channel();
         let (tx, replies) = mpsc::channel();
+        let mut worker_endpoints = initial.clone();
         thread::spawn(move || {
             let mut device = String::new();
             for job in rx {
+                let job = match job {
+                    Job::Endpoints(next) => {
+                        worker_endpoints = next;
+                        continue;
+                    }
+                    Job::Action(action) => action,
+                };
+                let has_remote = worker_endpoints.iter().any(|e| !e.token.is_empty())
+                    || linked::env_endpoint().is_some();
                 let reply = match job {
                     Action::Install => Reply::Installed(install().is_ok()),
-                    _ if executable().is_none()
-                        && (env::var_os("PIHOME_T3_MCP_URL").is_none()
-                            || env::var_os("PIHOME_T3_TOKEN_FILE").is_none()) =>
-                    {
-                        Reply::Missing
-                    }
+                    _ if executable().is_none() && !has_remote => Reply::Missing,
                     Action::List => {
                         if device.is_empty() {
                             device = cli(&["environment", "name"], None)
@@ -47,14 +63,14 @@ impl Host {
                                     .to_owned();
                             }
                         }
-                        Reply::List(list(&device).ok())
+                        Reply::List(list(&device, &worker_endpoints).ok())
                     }
                     Action::Read(mut s) => {
-                        let chat = read(&mut s).ok();
+                        let chat = read(&mut s, &worker_endpoints).ok();
                         Reply::Chat(s, chat)
                     }
                     Action::Answer(s, id, text) => {
-                        Reply::Answered(s.clone(), answer(&s, &id, &text).is_ok())
+                        Reply::Answered(s.clone(), answer(&s, &id, &text, &worker_endpoints).is_ok())
                     }
                 };
                 if tx.send(reply).is_err() {
@@ -62,14 +78,22 @@ impl Host {
                 }
             }
         });
-        Self { jobs, replies }
+        Self {
+            jobs,
+            replies,
+            endpoints: initial,
+        }
     }
-    pub fn sync(&self, module: &mut crate::dashboard::t3::Module) {
+    pub fn sync(&mut self, module: &mut crate::dashboard::t3::Module, endpoints: &[T3Endpoint]) {
+        if self.endpoints != endpoints {
+            self.endpoints = endpoints.to_vec();
+            let _ = self.jobs.send(Job::Endpoints(self.endpoints.clone()));
+        }
         for reply in self.replies.try_iter() {
             module.receive(reply)
         }
         if let Some(job) = module.request() {
-            let _ = self.jobs.send(job);
+            let _ = self.jobs.send(Job::Action(job));
         }
     }
 }
@@ -140,9 +164,21 @@ fn db() -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?)
 }
-fn list(device: &str) -> Result<Vec<Session>> {
+fn token_for(endpoint_url: &str, endpoints: &[T3Endpoint]) -> Option<String> {
+    endpoints
+        .iter()
+        .find(|e| e.url == endpoint_url && !e.token.is_empty())
+        .map(|e| e.token.clone())
+        .or_else(|| {
+            linked::env_endpoint()
+                .filter(|e| e.url == endpoint_url)
+                .map(|e| e.token)
+        })
+}
+
+fn list(device: &str, endpoints: &[T3Endpoint]) -> Result<Vec<Session>> {
     let local = local_sessions(device);
-    let mut sessions = match (local, linked::sessions()) {
+    let mut sessions = match (local, linked::sessions(endpoints)) {
         (Ok(mut local), Ok(remote)) => {
             for s in remote {
                 if !local.iter().any(|existing| existing.id == s.id) {
@@ -184,6 +220,7 @@ fn session(row: &rusqlite::Row, device: &str) -> rusqlite::Result<Session> {
         state: State::classify(row.get_ref(2)?.as_str()?, row.get(4)?, pr).unwrap_or(State::Idle),
         pr,
         environment: None,
+        endpoint: None,
     })
 }
 
@@ -200,9 +237,10 @@ fn local_sessions(device: &str) -> Result<Vec<Session>> {
     }
     Ok(sessions)
 }
-fn read(s: &mut Session) -> Result<Chat> {
-    if s.environment.is_some() {
-        return linked::read(s);
+fn read(s: &mut Session, endpoints: &[T3Endpoint]) -> Result<Chat> {
+    if let Some(url) = s.endpoint.as_deref() {
+        let token = token_for(url, endpoints).ok_or("Missing T3 token")?;
+        return linked::read(s, &token);
     }
     let db = db()?;
     let db = db.unchecked_transaction()?;
@@ -244,12 +282,13 @@ fn question(db: &Connection, id: &str) -> Result<Option<Question>> {
     }
     Ok(q)
 }
-fn answer(s: &Session, id: &str, text: &str) -> Result<()> {
+fn answer(s: &Session, id: &str, text: &str, endpoints: &[T3Endpoint]) -> Result<()> {
     if text.trim().is_empty() {
         return Err("Empty answer".into());
     }
-    if s.environment.is_some() {
-        return linked::answer(s, id, text);
+    if let Some(url) = s.endpoint.as_deref() {
+        let token = token_for(url, endpoints).ok_or("Missing T3 token")?;
+        return linked::answer(s, &token, id, text);
     }
     // Revalidate immediately before sending. A normal send to an idle
     // thread would start a new turn.

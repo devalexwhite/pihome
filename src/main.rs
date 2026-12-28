@@ -65,7 +65,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let start = std::time::Instant::now();
     let mut host = settings::Host::start(args == ["--preview"])?;
-    let t3 = t3::Host::new();
+    let mut t3 = t3::Host::new(host.t3_endpoints().to_vec());
     let mut render = |input: Option<Input>| {
         host.update(&mut dashboard, start.elapsed());
         let now = Local::now();
@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some(Input::Scroll(x, y, delta)) => dashboard.scroll(x, y, delta, now),
             None => {}
         }
-        t3.sync(&mut dashboard.t3);
+        t3.sync(&mut dashboard.t3, host.t3_endpoints());
         host.sync_session(&mut dashboard);
         host.poll_updates(
             now.naive_local(),

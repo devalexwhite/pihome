@@ -153,8 +153,25 @@
       font-size: 18px;
     }
     #updateNote:empty,
-    #opmlNote:empty {
+    #opmlNote:empty,
+    #t3Note:empty,
+    #t3Hosts:empty {
       display: none;
+    }
+    .host {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border: 1px solid #bfbfbf;
+      padding: 8px 12px;
+    }
+    .host div {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .host button {
+      flex: none;
     }
     .group p {
       margin: 0;
@@ -468,6 +485,28 @@
           <p id="opmlNote" role="status"></p>
         </div>
       </details>
+      <details id="t3Details">
+        <summary>
+          <span>T3 Code<output id="t3Summary"></output></span>
+        </summary>
+        <div class="group">
+          <div id="t3Hosts" class="group" style="margin: 0"></div>
+          <label for="t3Url">T3 MCP URL</label>
+          <input
+            id="t3Url"
+            type="url"
+            placeholder="https://example.t3coderelay.com/mcp"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+          <p>
+            Run <code>t3 mcp url</code> on a T3 machine or copy its MCP URL from T3 Settings →
+            Sharing &amp; access. Linked environments on that host appear automatically.
+          </p>
+          <button type="button" id="connectT3">Connect T3</button>
+          <p id="t3Note" role="status"></p>
+        </div>
+      </details>
       <details>
         <summary>HEY connection</summary>
         <div class="group">
@@ -517,6 +556,7 @@
     const all = (selector) => document.querySelectorAll(selector);
     const token = location.hash.slice(1) || sessionStorage.getItem("pair");
     if (token) sessionStorage.setItem("pair", token);
+    const t3Result = new URLSearchParams(location.search).get("t3");
     history.replaceState(null, "", "/");
     const message = (text) => ($("message").textContent = text);
     let weather,
@@ -667,6 +707,62 @@
       }
     };
     $("rss").oninput = () => ($("opmlNote").textContent = "");
+    $("t3Url").oninput = (event) => {
+      event.stopPropagation();
+      $("t3Note").textContent = "";
+    };
+    function showT3(hosts) {
+      const list = $("t3Hosts");
+      list.replaceChildren();
+      $("t3Summary").textContent = hosts.length
+        ? hosts.length === 1
+          ? "1 host"
+          : `${hosts.length} hosts`
+        : "Local only";
+      for (const host of hosts) {
+        const row = document.createElement("div");
+        row.className = "host";
+        const info = document.createElement("div");
+        const title = document.createElement("strong");
+        title.textContent = host.label || host.url;
+        const sub = document.createElement("small");
+        sub.textContent = host.url;
+        info.append(title, sub);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.onclick = async () => {
+          remove.disabled = true;
+          $("t3Note").textContent = "Removing…";
+          try {
+            const res = await api("t3/remove", { url: host.url });
+            showT3(res.t3);
+            $("t3Note").textContent = "Removed T3 host.";
+          } catch (e) {
+            $("t3Note").textContent = e.message;
+            remove.disabled = false;
+          }
+        };
+        row.append(info, remove);
+        list.append(row);
+      }
+    }
+    $("connectT3").onclick = async () => {
+      const url = $("t3Url").value.trim();
+      if (!url) {
+        $("t3Note").textContent = "Enter a T3 MCP URL.";
+        return;
+      }
+      $("connectT3").disabled = true;
+      $("t3Note").textContent = "Starting T3 sign-in…";
+      try {
+        const res = await api("t3/start", { url });
+        location.href = res.authorizeUrl;
+      } catch (e) {
+        $("t3Note").textContent = e.message;
+        $("connectT3").disabled = false;
+      }
+    };
     $("integrations").oninput = edited;
     $("automaticUpdates").onchange = edited;
     function tokens(c) {
@@ -777,6 +873,23 @@
       weather = c.weather;
       showWeather();
       tokens(c);
+      showT3(c.t3 || []);
+      $("connectT3").disabled = !c.t3OAuthSupported;
+      if (!c.t3OAuthSupported) {
+        $("t3Note").textContent = "T3 OAuth requires HTTPS on Pi or localhost preview.";
+      }
+      if (t3Result) {
+        tab("integrations");
+        $("t3Details").open = true;
+        $("t3Note").textContent =
+          t3Result === "connected"
+            ? "Connected to T3 Code."
+            : t3Result === "denied"
+              ? "T3 sign-in cancelled."
+              : t3Result === "limit"
+                ? "Maximum of eight T3 hosts reached."
+                : "Could not connect to T3 Code. Try again.";
+      }
       $("email").checked = c.email;
       $("calendar").checked = c.calendar;
       $("rss").value = c.rss.join("\n");

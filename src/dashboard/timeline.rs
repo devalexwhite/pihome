@@ -349,20 +349,8 @@ impl Timeline {
     ) -> Result<(), cairo::Error> {
         let list = List::new(now, self.filter, &self.events);
         let first_y = list.first_y(self.offset);
-        c.set_source_rgb(1., 1., 1.);
-        c.paint()?;
-        c.set_source_rgb(0., 0., 0.);
-        c.set_line_width(1.);
-        c.move_to(0.5, 0.);
-        c.line_to(edge.bottom as f64 + 0.5, HEIGHT.into());
-        c.stroke()?;
-        c.rectangle((edge.at(60) + 16).into(), 60., 368., 1.);
-        c.fill()?;
+        super::drawer::heading(c, fonts, edge, "Timeline")?;
         let header = edge.at(32) as f64;
-        c.set_font_face(&fonts.primary);
-        c.set_font_size(48.);
-        c.move_to(header + 16., 44.);
-        c.show_text("Timeline")?;
 
         c.set_font_face(&fonts.secondary);
         c.set_font_size(16.);

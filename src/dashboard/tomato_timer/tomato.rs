@@ -34,7 +34,7 @@ fn leaves(c: &Context) {
 }
 
 pub fn draw_icon(c: &Context) -> Result<(), cairo::Error> {
-    c.translate(24., 31.);
+    c.translate(24., 28.);
     c.scale(0.64, 0.64);
     fruit(c);
     c.set_source_rgb(1., 1., 1.);

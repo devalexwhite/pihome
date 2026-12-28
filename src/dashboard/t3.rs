@@ -304,10 +304,12 @@ impl Module {
     pub fn panel_size(&self) -> (i32, i32) {
         (PANEL, self.content_height().min(MAX_HEIGHT))
     }
+    pub fn progress(&self) -> f64 {
+        self.slide.as_secs_f64() / SLIDE.as_secs_f64()
+    }
     pub fn panel_bounds(&self, anchor: Option<(i32, i32)>) -> Rect {
         let (w, height) = self.panel_size();
-        let t = self.slide.as_secs_f64() / SLIDE.as_secs_f64();
-        let ease = (1. - t).powi(3);
+        let ease = (1. - self.progress()).powi(3);
         if let Some((x, y)) = anchor {
             let p = super::widgets::clamp(x, y, w, height);
             let y = if p.y + height / 2 < super::HEIGHT as i32 / 2 {

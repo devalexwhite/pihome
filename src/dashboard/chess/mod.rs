@@ -248,6 +248,10 @@ impl Module {
         self.menu.opening = false;
     }
 
+    pub fn is_open(&self) -> bool {
+        self.slide.opening
+    }
+
     pub fn progress(&self) -> f64 {
         self.slide.progress()
     }

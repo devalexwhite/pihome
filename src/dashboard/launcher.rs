@@ -1,25 +1,20 @@
 use super::{
+    apps::App,
+    drawer::Panel,
     timeline::Source,
     ui::{Edge, Rect},
     HEIGHT,
 };
 use cairo::Context;
+use std::{collections::BTreeSet, time::Duration};
 
 const TOGGLE: Rect = Rect(8, 8, 48, 48);
 const REFRESH: Rect = Rect(8, 64, 48, 48);
-const VERSE: Rect = Rect(8, 192, 48, 48);
-const CHESS: Rect = Rect(8, 248, 48, 48);
-const T3: Rect = Rect(8, 304, 48, 48);
-const TIMER: Rect = Rect(8, 360, 48, 56);
-const SETTINGS: Rect = Rect(8, 424, 48, 48);
+const APPS: Rect = Rect(8, 424, 48, 48);
 
 pub enum Action {
-    VerseByDawn,
-    Chess,
-    TomatoTimer,
-    T3,
-    Settings,
-    ToggleTimeline,
+    Drawer(Panel),
+    Close(App),
     Refresh,
     Filter(Source),
 }
@@ -38,26 +33,119 @@ fn filters(edge: Edge) -> impl Iterator<Item = (Source, Rect)> {
     })
 }
 
-pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64, settings: bool) -> Option<Action> {
+const CAPACITY: usize = 3;
+const MOTION: Duration = Duration::from_millis(160);
+
+#[derive(Default)]
+pub struct Shortcuts {
+    // Track open apps separately so an evicted shortcut stays out until reopened.
+    open: BTreeSet<App>,
+    // Bottom to top, with the starting y of each moving icon.
+    items: Vec<(App, i32)>,
+    departing: Option<(App, i32)>,
+    remaining: Duration,
+}
+
+impl Shortcuts {
+    fn row(index: usize) -> i32 {
+        APPS.1 - 56 * (index as i32 + 1)
+    }
+
+    pub fn animating(&self) -> bool {
+        !self.remaining.is_zero()
+    }
+
+    fn progress(&self) -> f64 {
+        let t = 1. - self.remaining.div_duration_f64(MOTION);
+        t * t * (3. - 2. * t)
+    }
+
+    pub fn update(&mut self, delta: Duration, states: impl IntoIterator<Item = (App, bool)>) {
+        self.remaining = self.remaining.saturating_sub(delta);
+        for (app, active) in states {
+            if active {
+                if !self.open.insert(app) {
+                    continue;
+                }
+                self.begin_motion();
+                if self.items.len() == CAPACITY {
+                    self.items.remove(0);
+                }
+                let start = Self::row(self.items.len()) - 16;
+                let y = self.items.last().map_or(start, |&(_, y)| start.min(y - 56));
+                self.items.push((app, y));
+                self.departing = None;
+            } else if self.open.remove(&app) {
+                if let Some(i) = self.items.iter().position(|&(item, _)| item == app) {
+                    self.begin_motion();
+                    self.departing = Some(self.items.remove(i));
+                }
+            }
+        }
+    }
+
+    fn begin_motion(&mut self) {
+        // Start from the displayed positions even on consecutive quick taps.
+        let t = self.progress();
+        for (i, (_, y)) in self.items.iter_mut().enumerate() {
+            *y = Self::position(i, *y, t);
+        }
+        self.remaining = MOTION;
+    }
+
+    fn position(index: usize, from: i32, t: f64) -> i32 {
+        from + ((Self::row(index) - from) as f64 * t).round() as i32
+    }
+
+    fn slots(&self, edge: Edge) -> impl Iterator<Item = (App, Rect)> + '_ {
+        let t = self.progress();
+        self.items.iter().enumerate().map(move |(i, &(app, from))| {
+            let y = Self::position(i, from, t);
+            (app, slot(edge, Rect(8, y, 48, 48)))
+        })
+    }
+
+    fn draw(&self, c: &Context, edge: Edge) -> Result<(), cairo::Error> {
+        let scale = 1. - self.progress() * 2.;
+        if let Some((app, y)) = self.departing.filter(|_| scale > 0.) {
+            slot(edge, Rect(8, y, 48, 48)).draw(c, || {
+                c.translate(24., 24.);
+                c.scale(scale, scale);
+                c.translate(-24., -24.);
+                app.icon(c)
+            })?;
+        }
+        for (app, bounds) in self.slots(edge) {
+            bounds.draw(c, || app.icon(c))?;
+        }
+        Ok(())
+    }
+}
+
+pub fn tap(
+    x: i32,
+    y: i32,
+    edge: Edge,
+    reveal: f64,
+    panel: Panel,
+    shortcuts: &Shortcuts,
+) -> Option<Action> {
     if slot(edge, TOGGLE).local(x, y).is_some() {
-        return Some(Action::ToggleTimeline);
+        return Some(Action::Drawer(if reveal < 0.5 {
+            Panel::Timeline
+        } else {
+            panel
+        }));
     }
     if reveal < 0.5 {
-        if slot(edge, SETTINGS).local(x, y).is_some() {
-            return Some(Action::Settings);
+        if slot(edge, APPS).local(x, y).is_some() {
+            return Some(Action::Drawer(Panel::Apps));
         }
-        if slot(edge, VERSE).local(x, y).is_some() {
-            return Some(Action::VerseByDawn);
-        }
-        if slot(edge, CHESS).local(x, y).is_some() {
-            return Some(Action::Chess);
-        }
-        if slot(edge, T3).local(x, y).is_some() {
-            return Some(Action::T3);
-        }
-        return slot(edge, TIMER).local(x, y).map(|_| Action::TomatoTimer);
+        return shortcuts
+            .slots(edge)
+            .find_map(|(app, bounds)| bounds.local(x, y).map(|_| Action::Close(app)));
     }
-    if settings {
+    if panel != Panel::Timeline {
         return None;
     }
     if slot(edge, REFRESH).local(x, y).is_some() {
@@ -69,11 +157,10 @@ pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64, settings: bool) -> Option<Ac
 pub fn draw(
     c: &Context,
     edge: Edge,
-    [indicator, chess, verse]: [f64; 3],
-    t3: bool,
     reveal: f64,
-    settings: bool,
+    panel: Panel,
     refreshing: Option<f64>,
+    shortcuts: &Shortcuts,
 ) -> Result<(), cairo::Error> {
     super::ui::dithered_paper(c, 0.)?;
 
@@ -83,27 +170,8 @@ pub fn draw(
     if opacity < 0.5 {
         c.push_group();
         slot(edge, TOGGLE).draw(c, || timeline_icon(c))?;
-        let book = slot(edge, VERSE);
-        if verse > 0. {
-            active_bar(c, book, verse)?;
-        }
-        book.draw(c, || super::verse::icon(c))?;
-        let knight = slot(edge, CHESS);
-        if chess > 0. {
-            active_bar(c, knight, chess)?;
-        }
-        knight.draw(c, || super::chess::icon(c))?;
-        let robot = slot(edge, T3);
-        if t3 {
-            active_bar(c, robot, 1.)?;
-        }
-        robot.draw(c, || super::t3::icon(c))?;
-        let timer = slot(edge, TIMER);
-        if indicator > 0. {
-            active_bar(c, timer, indicator)?;
-        }
-        timer.draw(c, || super::tomato_timer::draw_icon(c))?;
-        slot(edge, SETTINGS).draw(c, || super::settings::icon(c))?;
+        shortcuts.draw(c, edge)?;
+        slot(edge, APPS).draw(c, || apps_icon(c))?;
         c.pop_group_to_source()?;
         c.paint_with_alpha(1. - 2. * opacity)?;
     }
@@ -118,14 +186,14 @@ pub fn draw(
             c.line_to(12., 36.);
             c.stroke()
         })?;
-        if !settings {
+        if panel == Panel::Timeline {
             slot(edge, REFRESH).draw(c, || refresh_icon(c, refreshing))?;
-        }
-        for (source, slot) in filters(edge).filter(|_| !settings) {
-            slot.draw(c, || {
-                c.set_source_rgb(0., 0., 0.);
-                source.draw_icon(c, 24., 24., 1.5)
-            })?;
+            for (source, slot) in filters(edge) {
+                slot.draw(c, || {
+                    c.set_source_rgb(0., 0., 0.);
+                    source.draw_icon(c, 24., 24., 1.5)
+                })?;
+            }
         }
         c.pop_group_to_source()?;
         c.paint_with_alpha(2. * opacity - 1.)?;
@@ -155,9 +223,28 @@ pub fn draw_filter_indicator(
     Ok(())
 }
 
-fn active_bar(c: &Context, Rect(x, y, w, h): Rect, opacity: f64) -> Result<(), cairo::Error> {
-    c.set_source_rgba(1. / 3., 1. / 3., 1. / 3., opacity);
-    c.rectangle((x + w).into(), (y + (h - 36) / 2).into(), 4., 36.);
+// A smiling pocket carrying three little app tiles.
+fn apps_icon(c: &Context) -> Result<(), cairo::Error> {
+    for (ink, pad) in [(1., 2.), (0., 0.)] {
+        c.set_source_rgb(ink, ink, ink);
+        for (x, y, w, h) in [
+            (6., 10., 9., 8.),
+            (19., 4., 10., 14.),
+            (33., 8., 9., 10.),
+            (4., 18., 40., 20.),
+            (8., 38., 32., 4.),
+        ] {
+            c.rectangle(x - pad, y - pad, w + 2. * pad, h + 2. * pad);
+        }
+        c.fill()?;
+    }
+    c.set_source_rgb(1., 1., 1.);
+    c.rectangle(8., 18., 32., 4.);
+    c.rectangle(14., 26., 4., 6.);
+    c.rectangle(30., 26., 4., 6.);
+    c.rectangle(20., 32., 2., 2.);
+    c.rectangle(22., 34., 4., 2.);
+    c.rectangle(26., 32., 2., 2.);
     c.fill()
 }
 

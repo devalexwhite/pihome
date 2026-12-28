@@ -56,19 +56,7 @@ impl Settings {
     }
 
     pub fn draw(&self, c: &Context, fonts: &Fonts, edge: Edge) -> Result<(), cairo::Error> {
-        c.set_source_rgb(1., 1., 1.);
-        c.paint()?;
-        c.set_source_rgb(0., 0., 0.);
-        c.set_line_width(1.);
-        c.move_to(0.5, 0.);
-        c.line_to(edge.bottom as f64 + 0.5, 480.);
-        c.stroke()?;
-        c.rectangle((edge.at(60) + 16).into(), 60., 368., 1.);
-        c.fill()?;
-        c.set_font_face(&fonts.primary);
-        c.set_font_size(48.);
-        c.move_to((edge.at(32) + 16).into(), 44.);
-        c.show_text("Settings")?;
+        super::drawer::heading(c, fonts, edge, "Settings")?;
         c.set_font_face(&fonts.secondary);
         let center = |text: &str, y: i32, size: f64| {
             c.set_font_size(size);

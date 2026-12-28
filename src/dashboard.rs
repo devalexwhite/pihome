@@ -1,3 +1,4 @@
+mod apps;
 pub mod chess;
 mod clock;
 mod dialog;
@@ -9,6 +10,8 @@ pub mod timeline;
 mod tomato_timer;
 pub mod verse;
 pub mod widgets;
+use apps::App;
+use drawer::Panel;
 use launcher::Action;
 use std::time::Duration;
 use timeline::Timeline;
@@ -31,6 +34,10 @@ impl Slide {
         } else {
             self.position.saturating_sub(delta)
         };
+    }
+
+    fn animating(&self) -> bool {
+        self.position != if self.opening { SLIDE } else { Duration::ZERO }
     }
 
     fn progress(&self) -> f64 {
@@ -84,8 +91,8 @@ pub struct Dashboard {
     pub t3: t3::Module,
     pub verse: verse::Module,
     drawer: drawer::Drawer,
+    shortcuts: launcher::Shortcuts,
     pub settings: settings::Settings,
-    show_settings: bool,
     pub timeline: Timeline,
     timer: Option<TomatoTimer>,
     elapsed: Duration,
@@ -106,8 +113,8 @@ impl Dashboard {
             t3: Default::default(),
             verse: Default::default(),
             drawer: Default::default(),
+            shortcuts: Default::default(),
             settings: Default::default(),
-            show_settings: false,
             timeline: Timeline::default(),
             timer: None,
             elapsed: Duration::ZERO,
@@ -181,12 +188,14 @@ impl Dashboard {
     }
 
     pub fn update(&mut self, elapsed: std::time::Duration, weather: Option<landscape::Conditions>) {
-        self.slide.advance(elapsed.saturating_sub(self.elapsed));
+        let delta = elapsed.saturating_sub(self.elapsed);
+        self.slide.advance(delta);
         self.elapsed = elapsed;
         self.timeline.update(elapsed);
         self.chess.update(elapsed);
         self.t3.update(elapsed);
         self.verse.update(elapsed);
+        self.update_shortcuts(delta);
         if !self.slide.opening && self.slide.position.is_zero() {
             self.timer = None;
         }
@@ -206,17 +215,15 @@ impl Dashboard {
     }
 
     pub fn animating(&self) -> bool {
-        let target = if self.slide.opening {
-            SLIDE
-        } else {
-            Duration::ZERO
-        };
         self.drawer.animating(self.elapsed)
-            || (self.drawer.open && !self.show_settings && self.timeline.animating())
+            || self.shortcuts.animating()
+            || (self.drawer.open
+                && self.drawer.panel == Panel::Timeline
+                && self.timeline.animating())
             || self.t3.animating()
             || self.verse.animating()
             || self.chess.animating()
-            || self.slide.position != target
+            || self.slide.animating()
             || self.drag.is_some()
             || self
                 .timer
@@ -235,6 +242,34 @@ impl Dashboard {
             },
             (top + bottom) / 2.,
         )
+    }
+
+    fn update_shortcuts(&mut self, delta: Duration) {
+        self.shortcuts.update(
+            delta,
+            [
+                (App::TomatoTimer, self.slide.opening),
+                (App::Chess, self.chess.is_open()),
+                (App::T3, self.t3.open),
+                (App::VerseByDawn, self.verse.open),
+            ],
+        );
+    }
+
+    fn select_app(&mut self, app: App) {
+        match app {
+            App::Settings => self.drawer.panel = Panel::Settings,
+            App::VerseByDawn => self.verse.toggle(),
+            App::Chess => self.chess.toggle(),
+            App::T3 => self.t3.toggle(),
+            App::TomatoTimer => {
+                self.slide.opening = !self.slide.opening;
+                if self.slide.opening {
+                    self.timer = Some(TomatoTimer::default());
+                }
+            }
+        }
+        self.update_shortcuts(Duration::ZERO);
     }
 
     pub fn tap(&mut self, x: i32, y: i32) {
@@ -258,35 +293,35 @@ impl Dashboard {
         }
         let left = bar.at(y);
         if (left..left + 64).contains(&x) {
-            match launcher::tap(x, y, bar, reveal, self.show_settings) {
-                Some(action @ (Action::ToggleTimeline | Action::Settings)) => {
+            match launcher::tap(x, y, bar, reveal, self.drawer.panel, &self.shortcuts) {
+                Some(Action::Close(app)) => self.select_app(app),
+                Some(Action::Drawer(panel)) => {
                     if !self.drawer.open {
-                        self.show_settings = matches!(action, Action::Settings);
-                        self.timeline.reset();
+                        self.drawer.panel = panel;
+                        if panel == Panel::Timeline {
+                            self.timeline.reset();
+                        }
                     }
                     self.drawer.toggle(self.elapsed)
                 }
                 Some(Action::Refresh) => self.timeline.refresh(self.elapsed),
                 Some(Action::Filter(source)) => self.timeline.toggle_filter(source),
-                Some(Action::VerseByDawn) => self.verse.toggle(),
-                Some(Action::Chess) => self.chess.toggle(),
-                Some(Action::T3) => self.t3.toggle(),
-                Some(Action::TomatoTimer) => {
-                    self.slide.opening = !self.slide.opening;
-                    if self.slide.opening {
-                        self.timer = Some(TomatoTimer::default());
-                    }
-                }
                 None => {}
             }
             return;
         }
-        if self.settings_open() && x >= left + 64 {
-            self.settings.tap(x - left - 64, y);
-            return;
-        }
-        if self.drawer.open && !self.show_settings && x >= left + 64 {
-            self.timeline.press(x, y, Local::now());
+        if self.drawer.open && x >= left + 64 {
+            match self.drawer.panel {
+                Panel::Settings => self.settings.tap(x - left - 64, y),
+                Panel::Timeline => self.timeline.press(x, y, Local::now()),
+                Panel::Apps => {
+                    if let Some(app) =
+                        apps::tap(x, y, bar.shifted(64), self.drawer.progress(self.elapsed))
+                    {
+                        self.select_app(app);
+                    }
+                }
+            }
             return;
         }
         if x >= left {
@@ -499,7 +534,7 @@ impl Dashboard {
     }
 
     pub fn settings_open(&self) -> bool {
-        self.show_settings && self.drawer.open
+        self.drawer.panel == Panel::Settings && self.drawer.open
     }
     pub fn scroll(&mut self, x: i32, y: i32, delta: i32, now: DateTime<Local>) {
         if self.timeline.dialog.modal() {
@@ -522,7 +557,7 @@ impl Dashboard {
         {
             self.t3.scroll_panel_in(self.t3_bounds(), x, y, delta);
         }
-        if !self.show_settings
+        if self.drawer.panel == Panel::Timeline
             && self.drawer.open
             && (0..HEIGHT as i32).contains(&y)
             && (bar.at(y) + 64..WIDTH as i32).contains(&x)
@@ -606,27 +641,32 @@ impl Dashboard {
             launcher::draw(
                 &c,
                 edge,
-                [
-                    self.slide.progress(),
-                    self.chess.progress(),
-                    self.verse.progress(),
-                ],
-                self.t3.open,
                 reveal,
-                self.show_settings,
+                self.drawer.panel,
                 self.timeline.refresh_seconds(),
+                &self.shortcuts,
             )
         })?;
         if reveal > 0. {
             let border = bar.shifted(64);
-            border.draw(&c, WIDTH as i32, |edge| {
-                if self.show_settings {
-                    self.settings.draw(&c, &self.fonts, edge)
-                } else {
-                    self.timeline.draw(&c, &self.fonts, edge, now)
-                }
+            border.draw(&c, WIDTH as i32, |edge| match self.drawer.panel {
+                Panel::Settings => self.settings.draw(&c, &self.fonts, edge),
+                Panel::Timeline => self.timeline.draw(&c, &self.fonts, edge, now),
+                Panel::Apps => apps::draw(
+                    &c,
+                    &self.fonts,
+                    edge,
+                    self.drawer.progress(self.elapsed),
+                    |app| match app {
+                        App::Settings => 0.,
+                        App::Chess => self.chess.progress(),
+                        App::T3 => self.t3.progress(),
+                        App::VerseByDawn => self.verse.progress(),
+                        App::TomatoTimer => self.slide.progress(),
+                    },
+                ),
             })?;
-            if !self.show_settings {
+            if self.drawer.panel == Panel::Timeline {
                 launcher::draw_filter_indicator(&c, border, reveal, self.timeline.filter)?;
             }
         }
@@ -641,16 +681,133 @@ impl Dashboard {
 mod tests {
     use super::*;
     #[test]
+    fn apps_drawer_toggles_widgets_independently_and_keeps_clock_available() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        for y in [216, 280, 336, 392] {
+            d.tap(768, y);
+        }
+        d.update(SLIDE, None);
+        assert!(!d.drawer.open && !d.t3.open && !d.verse.open);
+        assert!(d.timer.is_none() && d.chess.progress() == 0.);
+
+        d.tap(768, 448);
+        d.update(SLIDE * 2, None);
+        assert!(d.drawer.open && d.drawer.panel == Panel::Apps);
+        d.tap(368, 88);
+        d.tap(368, 224);
+        assert!(!d.timeline.take_request() && d.timeline.filter.is_none());
+        for (x, y) in [(504, 120), (696, 120), (504, 252), (696, 252)] {
+            d.tap(x, y);
+        }
+        d.update(SLIDE * 3, None);
+        assert!(d.t3.open && d.verse.open);
+        assert!(d.slide.opening && d.chess.progress() == 1.);
+        assert!(d.drawer.open && d.render(Local::now()).is_ok());
+
+        // Labels are part of the same touch targets as the icons.
+        for (x, y) in [(504, 168), (696, 168), (504, 300), (696, 300)] {
+            d.tap(x, y);
+        }
+        d.tap(368, 32);
+        d.update(SLIDE * 4, None);
+        assert!(!d.drawer.open && !d.t3.open && !d.verse.open);
+        assert!(d.timer.is_none() && d.chess.progress() == 0.);
+        d.tap(50, 40);
+        assert!(matches!(
+            d.drag,
+            Some(DragState::Pending {
+                widget: Widget::Clock,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn shortcuts_drop_only_the_oldest_icon_and_close_in_display_order() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        d.tap(768, 448);
+        d.update(SLIDE, None);
+        for (x, y) in [(504, 120), (696, 120), (504, 252), (696, 252)] {
+            d.tap(x, y);
+        }
+        d.tap(368, 32);
+        d.update(SLIDE * 2, None);
+        // The clock is permanent. Chess, the oldest app, stays on the dashboard.
+        d.tap(768, 224);
+        assert!(d.chess.is_open() && d.t3.open && d.verse.open && d.slide.opening);
+        d.tap(768, 336);
+        assert!(!d.verse.open && d.t3.open && d.slide.opening);
+        d.update(SLIDE * 3, None);
+        d.tap(768, 280);
+        assert!(d.t3.open && d.chess.is_open());
+        d.tap(768, 336);
+        assert!(!d.t3.open && d.slide.opening);
+        d.tap(768, 392);
+        assert!(!d.slide.opening && d.chess.is_open());
+        d.update(SLIDE * 4, None);
+        d.tap(768, 392);
+        assert!(d.chess.is_open());
+
+        // Closing and reopening the evicted app gives it a shortcut again.
+        d.tap(768, 448);
+        d.update(SLIDE * 5, None);
+        d.tap(504, 120);
+        assert!(!d.chess.is_open());
+        d.tap(504, 120);
+        d.tap(368, 32);
+        d.update(SLIDE * 6, None);
+        d.tap(768, 392);
+        assert!(!d.chess.is_open());
+    }
+
+    #[test]
+    fn shortcuts_track_external_changes_and_follow_icons_during_removal() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        d.verse.open = true;
+        d.update(SLIDE, None);
+        d.select_app(App::TomatoTimer);
+        d.select_app(App::T3);
+        d.update(SLIDE * 2, None);
+        d.t3.open = false;
+        d.update(SLIDE * 3, None);
+        d.update(SLIDE * 4, None);
+        d.tap(768, 280);
+        assert!(!d.t3.open);
+        d.tap(768, 392);
+        assert!(!d.verse.open && d.slide.opening);
+        d.update(SLIDE * 4 + Duration::from_millis(80), None);
+        // Halfway through the slide the timer is in the gap between settled slots.
+        d.tap(768, 364);
+        assert!(!d.slide.opening);
+    }
+
+    #[test]
+    fn reversing_apps_preserves_panel_and_icon_animation() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        d.tap(768, 448);
+        d.update(SLIDE, None);
+        d.tap(368, 32);
+        d.update(SLIDE + Duration::from_millis(72), None);
+        let (edge, _) = d.launcher_bounds();
+        let progress = d.drawer.progress(d.elapsed);
+        assert!(progress > 0. && progress < 1.);
+        d.tap(edge.at(32) + 32, 32);
+        assert!(d.drawer.open && d.drawer.panel == Panel::Apps);
+        assert_eq!(d.drawer.progress(d.elapsed), progress);
+        assert_eq!(d.launcher_bounds().0, edge);
+    }
+
+    #[test]
     fn compact_chess_leaves_room_below_clock_and_above_timer() {
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
-        d.tap(768, 272);
+        d.select_app(App::Chess);
         d.update(SLIDE, None);
         let clock = d.clock_bounds();
         let board = d.chess_bounds();
         assert_eq!(board.0, clock.0);
         assert_eq!(board.1 - (clock.1 + clock.3), 16);
 
-        d.tap(768, 388);
+        d.select_app(App::TomatoTimer);
         d.update(SLIDE * 2, None);
         let timer = d.slide.timer_bounds(d.timer.as_ref().unwrap(), 736, None);
         let board = d.chess_bounds();
@@ -661,8 +818,11 @@ mod tests {
     fn gear_uses_the_common_drawer_without_timeline_filters() {
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
         d.tap(768, 448);
-        assert!(d.settings_open() && d.timer.is_none());
         d.update(SLIDE, None);
+        d.tap(696, 384);
+        assert!(!d.settings_open());
+        d.tap(504, 384);
+        assert!(d.settings_open() && d.timer.is_none());
         assert_eq!(d.launcher_bounds().0.top, 336);
         d.tap(368, 88);
         assert!(!d.timeline.take_request());
@@ -711,7 +871,7 @@ mod tests {
     #[test]
     fn timer_finishes_and_can_restart_beside_the_timeline() {
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
-        d.tap(768, 388);
+        d.select_app(App::TomatoTimer);
         d.update(SLIDE, None);
         d.tap(232, 428);
         d.release(232, 428);
@@ -729,11 +889,12 @@ mod tests {
     #[test]
     fn launcher_toggles_timer_mid_slide() {
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
-        d.tap(768, 240);
+        d.tap(768, 448);
+        d.update(SLIDE, None);
         assert!(d.timer.is_none());
-        d.tap(768, 388);
+        d.tap(696, 120);
         assert!(d.animating());
-        d.update(SLIDE / 2, None);
+        d.update(SLIDE + SLIDE / 2, None);
         let timer = d.timer.as_ref().unwrap();
         assert_eq!(
             d.slide
@@ -741,21 +902,21 @@ mod tests {
                 .1,
             438
         );
-        d.tap(768, 388);
+        d.tap(696, 120);
         assert!(!d.slide.opening);
-        d.update(SLIDE, None);
+        d.update(SLIDE * 2, None);
         assert!(!d.animating());
         assert!(d.timer.is_none());
-        d.tap(768, 388);
-        d.update(SLIDE * 2, None);
+        d.tap(696, 120);
+        d.update(SLIDE * 3, None);
         d.tap(672, 48);
         assert!(d.slide.opening);
         d.tap(232, 428);
         d.release(232, 428);
-        d.update(SLIDE * 2 + Duration::from_secs(1500), None);
-        assert!(d.timer.as_ref().unwrap().finished());
-        d.tap(768, 388);
         d.update(SLIDE * 3 + Duration::from_secs(1500), None);
+        assert!(d.timer.as_ref().unwrap().finished());
+        d.tap(696, 120);
+        d.update(SLIDE * 4 + Duration::from_secs(1500), None);
         assert!(d.timer.is_none());
     }
 
@@ -787,8 +948,7 @@ mod tests {
     fn tomato_timer_remembers_dragged_location_across_close_and_reopen() {
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
         let now = Local::now();
-        d.tap(768, 388);
-        d.release(768, 388);
+        d.select_app(App::TomatoTimer);
         d.update(SLIDE, None);
         // Hold on the play button: dragging must not start the timer.
         d.tap(232, 428);
@@ -801,12 +961,10 @@ mod tests {
         assert_eq!(pos, Point { x: 232, y: 120 });
 
         // Close and reopen: timer returns to the saved position.
-        d.tap(768, 388);
-        d.release(768, 388);
+        d.select_app(App::TomatoTimer);
         d.update(SLIDE * 2 + widgets::HOLD_DURATION, None);
         assert!(d.timer.is_none());
-        d.tap(768, 388);
-        d.release(768, 388);
+        d.select_app(App::TomatoTimer);
         d.update(SLIDE * 3 + widgets::HOLD_DURATION, None);
         let timer = d.timer.as_ref().unwrap();
         let bounds = d
@@ -824,8 +982,7 @@ mod tests {
     fn t3_hold_drag_cancels_row_open_and_persists_location() {
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
         let now = Local::now();
-        d.tap(768, 328);
-        d.release(768, 328);
+        d.select_app(App::T3);
         d.t3.receive(t3::Reply::List(Some(vec![t3::Session {
             id: "s1".into(),
             title: "Build dashboard".into(),
@@ -847,11 +1004,9 @@ mod tests {
         assert_eq!(pos, Point { x: 80, y: 120 });
 
         // Close and reopen T3; it stays at the saved location.
-        d.tap(768, 328);
-        d.release(768, 328);
+        d.select_app(App::T3);
         d.update(Duration::from_secs(2), None);
-        d.tap(768, 328);
-        d.release(768, 328);
+        d.select_app(App::T3);
         d.update(Duration::from_secs(3), None);
         let after = d.t3_bounds();
         assert_eq!((after.0, after.1), (80, 120));
@@ -862,9 +1017,7 @@ mod tests {
         use timeline::Source;
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
         let now = Local::now();
-        // Tap Verse by Dawn launcher slot (y = 192..240)
-        d.tap(768, 216);
-        d.release(768, 216);
+        d.select_app(App::VerseByDawn);
         assert!(d.verse.open);
         d.update(Duration::from_millis(200), None);
         let before = d.verse_bounds();

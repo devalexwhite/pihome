@@ -215,9 +215,7 @@ impl Service {
                 "weather":self.config.weather,
                 "email":self.config.email,
                 "calendar":self.config.calendar,
-                "x":self.config.x,
                 "rss":self.config.rss,
-                "hasX":!self.config.x_token.is_empty(),
                 "hasHey":!self.config.hey_token.is_empty(),
                 "ssid":network.ssid,
                 "device":self.device,
@@ -237,12 +235,6 @@ impl Service {
                 if !automatic {
                     next.automatic_updates = self.config.automatic_updates;
                 }
-                if next.x_token.is_empty() && !next.x.is_empty() {
-                    next.x_token = self.config.x_token.clone();
-                }
-                if next.x.is_empty() {
-                    next.x_token.clear()
-                }
                 if forget {
                     next.hey_token.clear()
                 } else if next.hey_token.is_empty() {
@@ -254,9 +246,7 @@ impl Service {
                 self.send
                     .send(self.config.clone())
                     .map_err(|_| "Dashboard closed")?;
-                Ok(
-                    json!({"hasX":!self.config.x_token.is_empty(),"hasHey":!self.config.hey_token.is_empty()}),
-                )
+                Ok(json!({"hasHey":!self.config.hey_token.is_empty()}))
             }
             "/wifi" if self.device => {
                 let ssid = v["ssid"].as_str().unwrap_or("");

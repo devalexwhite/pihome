@@ -45,8 +45,6 @@ pub struct Config {
     pub automatic_updates: bool,
     pub weather: Weather,
     pub rss: Vec<String>,
-    pub x: String,
-    pub x_token: String,
     pub email: bool,
     pub calendar: bool,
     pub hey_token: String,
@@ -58,8 +56,6 @@ impl Default for Config {
             automatic_updates: true,
             weather: Weather::default(),
             rss: Vec::new(),
-            x: String::new(),
-            x_token: String::new(),
             email: false,
             calendar: false,
             hey_token: String::new(),
@@ -68,6 +64,22 @@ impl Default for Config {
 }
 
 impl Config {
+    fn load(path: &Path) -> io::Result<Self> {
+        let raw = match fs::read(path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let saved: serde_json::Value = serde_json::from_slice(&raw)?;
+        let legacy = saved.get("x_token").is_some() || saved.get("x").is_some();
+        let config: Self = serde_json::from_value(saved)?;
+        config.validate().map_err(io::Error::other)?;
+        if legacy {
+            config.save(path)?;
+        }
+        Ok(config)
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
         let w = &self.weather;
         if w.location.trim().is_empty()
@@ -91,19 +103,7 @@ impl Config {
         {
             return Err("Enter up to eight HTTPS feeds.");
         }
-        if self.x.len() > 15
-            || !self
-                .x
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            || (!self.x.is_empty() && self.x_token.is_empty())
-        {
-            return Err("Enter an X handle and bearer token.");
-        }
-        if [&self.x_token, &self.hey_token]
-            .iter()
-            .any(|s| !s.bytes().all(|b| b.is_ascii_graphic()))
-        {
+        if !self.hey_token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("Check the access token.");
         }
         Ok(())
@@ -132,7 +132,6 @@ impl Config {
     pub fn changed(&self, old: &Self, source: Source) -> bool {
         match source {
             Source::Weather => self.weather != old.weather,
-            Source::X => self.x != old.x || self.x_token != old.x_token,
             Source::Email => self.email != old.email || self.hey_token != old.hey_token,
             Source::Calendar => self.calendar != old.calendar || self.hey_token != old.hey_token,
             Source::Rss => self.rss != old.rss,
@@ -181,12 +180,7 @@ impl Host {
         } else {
             "simulator.json"
         });
-        let config: Config = match fs::read(&path) {
-            Ok(raw) => serde_json::from_slice(&raw)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Config::default(),
-            Err(e) => return Err(e),
-        };
-        config.validate().map_err(io::Error::other)?;
+        let config = Config::load(&path)?;
         let (send, changes) = mpsc::channel();
         let status = Status::default();
         let sources = crate::sources::Sources::new(&config, status.clone());
@@ -276,6 +270,19 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn loading_old_settings_removes_retired_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, br#"{"x":"old","x_token":"secret","email":true,"hey_token":"keep","automatic_updates":false}"#).unwrap();
+        let config = Config::load(&path).unwrap();
+        assert!(config.email && !config.automatic_updates);
+        assert_eq!(config.hey_token, "keep");
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(saved.get("x").is_none() && saved.get("x_token").is_none());
+        assert!(Config::load(&path).unwrap() == config);
+    }
+
+    #[test]
     fn automatic_updates_default_on_and_remember_opt_out() {
         assert!(Config::default().automatic_updates);
         let mut legacy: Config = serde_json::from_str(r#"{"email":true}"#).unwrap();
@@ -317,9 +324,6 @@ mod tests {
         config.rss.push("file:///etc/passwd".into());
         assert!(config.validate().is_err());
         config.rss.clear();
-        config.x = "untrusted&query".into();
-        assert!(config.validate().is_err());
-        config.x.clear();
         config.hey_token = "a\nb".into();
         assert!(config.validate().is_err());
         config.hey_token = "example".into();

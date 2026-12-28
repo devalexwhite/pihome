@@ -116,8 +116,10 @@
     }
     nav button {
       border: 0;
-      flex: 1;
-      padding: 8px 0;
+      flex: 1 0 max-content;
+      min-width: 88px;
+      padding: 8px 12px;
+      white-space: nowrap;
       font-size: 14px;
       display: grid;
       justify-items: center;
@@ -128,6 +130,9 @@
       height: 32px;
     }
     nav {
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: thin;
       border-block: 1px solid;
       padding: 8px 0;
     }
@@ -264,6 +269,12 @@
         transition-delay: 100ms;
       }
     }
+    @media (prefers-reduced-motion: no-preference) {
+      #chess button {
+        transition: background-color 160ms ease-out, color 160ms ease-out, transform 160ms ease-out;
+      }
+      #chess button:active { transform: translateY(3px); }
+    }
     .choices button {
       flex: 1;
       padding: 8px 4px;
@@ -351,11 +362,6 @@
         animation: none !important;
       }
     }
-    @media (max-width: 360px) {
-      nav button {
-        font-size: 12px;
-      }
-    }
     [hidden] {
       display: none !important;
     }
@@ -385,6 +391,10 @@
         fill-rule="evenodd"
       />
     </symbol>
+    <symbol id="knight" viewBox="0 0 32 32">
+      <path d="M11 1h3v3h6v2h4v4h3v7h2v9H10v-5h3v-4h-3v2H3v-3H1v-4h3V9h3V6h4zM6 28h25v4H6z"/>
+      <path fill="white" d="M10 8h3v4h-3zM4 13h2v2H4zm13-6h3v2h-3zm3 2h2v4h-2z"/>
+    </symbol>
     <symbol id="screen" viewBox="0 0 32 32">
       <path fill-rule="evenodd" d="M1 4h30v20H18v3h6v3H8v-3h6v-3H1zm3 3v14h24V7z" />
       <path d="M8 9h3v2h2v2h2v2h-2v2h-2v2H8v-3h2v-4H8zm9 7h7v3h-7z" />
@@ -400,6 +410,9 @@
     </button>
     <button data-tab="integrations" aria-pressed="false">
       <svg><use href="#plug" /></svg>Integrations
+    </button>
+    <button data-tab="chess" aria-pressed="false">
+      <svg><use href="#knight" /></svg>Chess
     </button>
     <button data-tab="system" aria-pressed="false">
       <svg><use href="#screen" /></svg>System
@@ -443,6 +456,24 @@
         Hourly forecasts from
         <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>
       </p>
+    </section>
+    <section id="chess" hidden>
+      <div class="line"><h2>Chess</h2></div>
+      <div class="group">
+        <span class="legend">Difficulty</span>
+        <div class="choices" id="difficulty" role="group" aria-label="Difficulty">
+          <button>Easy</button><button>Medium</button><button>Hard</button>
+        </div>
+        <p>Applies the next time Pip thinks.</p>
+      </div>
+      <div class="group">
+        <span class="legend">Your starting color</span>
+        <div class="choices" id="color" role="group" aria-label="Your starting color">
+          <button>White</button><button>Black</button>
+        </div>
+        <p>White moves first. Games in progress keep their colors.</p>
+      </div>
+      <p>Tap Pip on the board and choose Restart to play a new game.</p>
     </section>
     <section id="integrations" hidden>
       <h2>Integrations</h2>
@@ -559,7 +590,7 @@
     const t3Result = new URLSearchParams(location.search).get("t3");
     history.replaceState(null, "", "/");
     const message = (text) => ($("message").textContent = text);
-    let weather,
+    let chess, weather,
       dirty = false,
       ended = false;
     async function api(path, payload = {}) {
@@ -576,6 +607,10 @@
     function tab(id) {
       if ($("main").hidden) return;
       for (const b of all("nav button")) b.setAttribute("aria-pressed", b.dataset.tab === id);
+      document.querySelector('nav [aria-pressed="true"]').scrollIntoView({
+        block: "nearest", inline: "center",
+        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      });
       for (const s of all("section")) s.hidden = s.id !== id;
       if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
         $(id).animate(
@@ -601,7 +636,17 @@
       for (const b of all("#units button"))
         b.setAttribute("aria-pressed", b.textContent === "°" + weather.units);
     }
-    for (const b of all(".choices button"))
+    function showChess() {
+      for (const b of all("#chess .choices button"))
+        b.setAttribute("aria-pressed", b.textContent.toLowerCase() === chess[b.parentNode.id]);
+    }
+    for (const b of all("#chess .choices button"))
+      b.onclick = () => {
+        chess[b.parentNode.id] = b.textContent.toLowerCase();
+        showChess();
+        edited();
+      };
+    for (const b of all("#weather .choices button"))
       b.onclick = () => {
         weather[b.parentNode.id] = b.parentNode.id === "units" ? b.textContent.slice(1) : +b.textContent;
         showWeather();
@@ -787,6 +832,7 @@
       try {
         const c = await api("save", {
           weather,
+          chess,
           automatic_updates: $("automaticUpdates").checked,
           hey_token: $("heyToken").value.trim(),
           forgetHey: $("forgetHey").checked,
@@ -870,6 +916,8 @@
     }
     async function load() {
       const c = await api("load");
+      chess = c.chess;
+      showChess();
       weather = c.weather;
       showWeather();
       tokens(c);

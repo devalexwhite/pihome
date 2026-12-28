@@ -7,11 +7,13 @@ use cairo::Context;
 
 const TOGGLE: Rect = Rect(8, 8, 48, 48);
 const REFRESH: Rect = Rect(8, 64, 48, 48);
+const CHESS: Rect = Rect(8, 248, 48, 48);
 const T3: Rect = Rect(8, 304, 48, 48);
 const TIMER: Rect = Rect(8, 360, 48, 56);
 const SETTINGS: Rect = Rect(8, 424, 48, 48);
 
 pub enum Action {
+    Chess,
     TomatoTimer,
     T3,
     Settings,
@@ -42,6 +44,9 @@ pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64, settings: bool) -> Option<Ac
         if slot(edge, SETTINGS).local(x, y).is_some() {
             return Some(Action::Settings);
         }
+        if slot(edge, CHESS).local(x, y).is_some() {
+            return Some(Action::Chess);
+        }
         if slot(edge, T3).local(x, y).is_some() {
             return Some(Action::T3);
         }
@@ -59,23 +64,13 @@ pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64, settings: bool) -> Option<Ac
 pub fn draw(
     c: &Context,
     edge: Edge,
-    indicator: f64,
+    [indicator, chess]: [f64; 2],
     t3: bool,
     reveal: f64,
     settings: bool,
     refreshing: Option<f64>,
 ) -> Result<(), cairo::Error> {
-    // Repeat a two-pixel checker, leaving alternate pixels transparent.
-    let tile = cairo::ImageSurface::create(cairo::Format::ARgb32, 2, 2)?;
-    let dots = Context::new(&tile)?;
-    dots.set_source_rgb(1., 1., 1.);
-    dots.rectangle(0., 0., 1., 1.);
-    dots.rectangle(1., 1., 1., 1.);
-    dots.fill()?;
-    let pattern = cairo::SurfacePattern::create(tile);
-    pattern.set_extend(cairo::Extend::Repeat);
-    c.set_source(&pattern)?;
-    c.paint()?;
+    super::ui::dithered_paper(c, 0.)?;
 
     let opacity = reveal.min(1.);
     c.set_source_rgba(1., 1., 1., 0.65 * opacity);
@@ -83,6 +78,11 @@ pub fn draw(
     if opacity < 0.5 {
         c.push_group();
         slot(edge, TOGGLE).draw(c, || timeline_icon(c))?;
+        let knight = slot(edge, CHESS);
+        if chess > 0. {
+            active_bar(c, knight, chess)?;
+        }
+        knight.draw(c, || super::chess::icon(c))?;
         let robot = slot(edge, T3);
         if t3 {
             active_bar(c, robot, 1.)?;

@@ -111,3 +111,21 @@ impl Edge {
         result
     }
 }
+
+/// Alternate opaque paper with translucent pixels in a two-pixel checker.
+pub fn dithered_paper(c: &cairo::Context, base: f64) -> Result<(), cairo::Error> {
+    use cairo::Context;
+    let tile = cairo::ImageSurface::create(cairo::Format::ARgb32, 2, 2)?;
+    let dots = Context::new(&tile)?;
+    dots.set_source_rgba(1., 1., 1., base);
+    dots.paint()?;
+    dots.set_source_rgb(1., 1., 1.);
+    dots.rectangle(0., 0., 1., 1.);
+    dots.rectangle(1., 1., 1., 1.);
+    dots.fill()?;
+    let pattern = cairo::SurfacePattern::create(tile);
+    pattern.set_extend(cairo::Extend::Repeat);
+    pattern.set_filter(cairo::Filter::Nearest);
+    c.set_source(&pattern)?;
+    c.paint()
+}

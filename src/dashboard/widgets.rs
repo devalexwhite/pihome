@@ -13,6 +13,7 @@ const PAD: i32 = 12;
 #[serde(rename_all = "snake_case")]
 pub enum Widget {
     Clock,
+    Chess,
     TomatoTimer,
     T3,
 }
@@ -110,6 +111,12 @@ impl DragState {
     }
 }
 
+pub fn wiggle(elapsed: Duration, amplitude: f64) -> (f64, f64) {
+    let t = elapsed.as_secs_f64();
+    let ease = 1. - (1. - (t / 0.12).min(1.)).powi(3);
+    (ease, (t * TAU * 5.5).sin() * amplitude * ease)
+}
+
 pub fn draw_wiggling(
     c: &Context,
     rect: Rect,
@@ -118,11 +125,7 @@ pub fn draw_wiggling(
     draw_widget: impl FnOnce() -> Result<(), cairo::Error>,
 ) -> Result<(), cairo::Error> {
     let Rect(x, y, w, h) = rect;
-    let t = elapsed_dragging.as_secs_f64();
-    let pop = (t / 0.12).min(1.);
-    let ease = 1. - (1. - pop).powi(3);
-    let amp = (12.0 / w.max(1) as f64).clamp(0.03, 0.06) * ease;
-    let angle = (t * TAU * 5.5).sin() * amp;
+    let (ease, angle) = wiggle(elapsed_dragging, (12.0 / w.max(1) as f64).clamp(0.03, 0.06));
 
     c.save()?;
     c.translate(x as f64 + w as f64 / 2., y as f64 + h as f64 / 2.);

@@ -39,6 +39,12 @@ The clock uses the host’s local time. Both displays animate the landscape at u
 
 For manual use run `mise x rust@stable -- cargo run -- --preview` and open http://127.0.0.1:8480/. Stop with Ctrl+C. Restart after Rust or HTML changes.
 
+## Chess
+
+Tap the knight above the robot to play Pip. Tap a piece to see its legal moves, then tap a destination or drag the piece. Tap Pip to **Maximize**, **Restore** or **Restart**. Hold the lower player strip to reposition the compact board. The knight hides the game and brings it back. PiHome saves each move locally, including whose turn it is, so play can continue after the app closes.
+
+Under **Phone settings → Chess**, choose Easy, Medium or Hard and play as White or Black. Save to apply difficulty to the next search. Changing color leaves games in progress intact. Restart from Pip’s menu to use the new color. The bundled chess-rs engine plays offline.
+
 ## T3 Code sessions
 
 Tap the robot above the tomato to toggle active sessions, pending input and open pull requests. The visible list or open chat checks for changes one second after each successful read. Updates pause while you compose an answer. Tap a row to read up to 100 recent messages. Drag to scroll. For an answerable question, tap **ANSWER**, select an option or type a response, then tap **SEND ANSWER**. Approvals and secrets stay in T3.

@@ -1,3 +1,4 @@
+pub mod chess;
 mod clock;
 mod drawer;
 mod launcher;
@@ -47,9 +48,13 @@ impl Slide {
             )
         } else {
             let (w, h) = (240, 68);
-            let p = anchor.map_or(Point { x: 16, y: HEIGHT as i32 - 84 }, |pt| {
-                widgets::clamp(pt.x, pt.y, w, h)
-            });
+            let p = anchor.map_or(
+                Point {
+                    x: 16,
+                    y: HEIGHT as i32 - 84,
+                },
+                |pt| widgets::clamp(pt.x, pt.y, w, h),
+            );
             let remaining = 1. - self.progress();
             let y = if p.y + h / 2 < HEIGHT as i32 / 2 {
                 p.y - ((p.y + h) as f64 * remaining).round() as i32
@@ -73,6 +78,7 @@ pub const HEIGHT: u32 = 480;
 
 pub struct Dashboard {
     slide: Slide,
+    pub chess: chess::Module,
     pub t3: t3::Module,
     drawer: drawer::Drawer,
     pub settings: settings::Settings,
@@ -93,6 +99,7 @@ impl Dashboard {
     pub fn new(location: Coordinates) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             slide: Slide::default(),
+            chess: Default::default(),
             t3: Default::default(),
             drawer: Default::default(),
             settings: Default::default(),
@@ -127,7 +134,9 @@ impl Dashboard {
         let p = self
             .layout
             .get(&Widget::Clock)
-            .map_or(Point { x: 16, y: 16 }, |pt| widgets::clamp(pt.x, pt.y, w, h));
+            .map_or(Point { x: 16, y: 16 }, |pt| {
+                widgets::clamp(pt.x, pt.y, w, h)
+            });
         Rect(p.x, p.y, w, h)
     }
 
@@ -136,8 +145,25 @@ impl Dashboard {
             .panel_bounds(self.layout.get(&Widget::T3).map(|p| (p.x, p.y)))
     }
 
+    fn chess_bounds(&self) -> Rect {
+        let anchor = self.layout.get(&Widget::Chess).copied().unwrap_or_else(|| {
+            // Give the clock a full module gap, yielding it as the timer slides in.
+            let gap = if self.layout.contains_key(&Widget::TomatoTimer) {
+                16
+            } else {
+                (16. * (1. - self.slide.progress())).round() as i32
+            };
+            Point {
+                x: 16,
+                y: 16 + clock::HEIGHT as i32 + gap,
+            }
+        });
+        self.chess.bounds(anchor)
+    }
+
     fn widget_size(&self, widget: Widget) -> (i32, i32) {
         match widget {
+            Widget::Chess => chess::SIZE,
             Widget::Clock => (clock::WIDTH as i32, clock::HEIGHT as i32),
             Widget::TomatoTimer => (240, 68),
             Widget::T3 => self.t3.panel_size(),
@@ -148,6 +174,7 @@ impl Dashboard {
         self.slide.advance(elapsed.saturating_sub(self.elapsed));
         self.elapsed = elapsed;
         self.timeline.update(elapsed);
+        self.chess.update(elapsed);
         self.t3.update(elapsed);
         if !self.slide.opening && self.slide.position.is_zero() {
             self.timer = None;
@@ -174,6 +201,7 @@ impl Dashboard {
         self.drawer.animating(self.elapsed)
             || (self.drawer.open && !self.show_settings && self.timeline.animating())
             || self.t3.animating()
+            || self.chess.animating()
             || self.slide.position != target
             || self.drag.is_some()
             || self
@@ -203,6 +231,9 @@ impl Dashboard {
             return;
         }
         let (bar, reveal) = self.launcher_bounds();
+        if self.chess_bounds().local(x, y).is_none() {
+            self.chess.close_menu();
+        }
         let left = bar.at(y);
         if (left..left + 64).contains(&x) {
             match launcher::tap(x, y, bar, reveal, self.show_settings) {
@@ -215,6 +246,7 @@ impl Dashboard {
                 }
                 Some(Action::Refresh) => self.timeline.refresh(self.elapsed),
                 Some(Action::Filter(source)) => self.timeline.toggle_filter(source),
+                Some(Action::Chess) => self.chess.toggle(),
                 Some(Action::T3) => self.t3.toggle(),
                 Some(Action::TomatoTimer) => {
                     self.slide.opening = !self.slide.opening;
@@ -234,6 +266,18 @@ impl Dashboard {
             return;
         }
         let finished = self.timer.as_ref().is_some_and(TomatoTimer::finished);
+        if reveal == 0. && (!finished || self.chess.raised()) {
+            let bounds = self.chess_bounds();
+            if let Some((lx, ly)) = bounds.local(x, y) {
+                if self.chess.press(lx, ly) {
+                    self.drag = Some(DragState::arm(Widget::Chess, self.elapsed, x, y, bounds));
+                }
+                return;
+            }
+            if self.chess.raised() {
+                return;
+            }
+        }
         if finished {
             if let Some(timer) = &mut self.timer {
                 let bounds = self.slide.timer_bounds(
@@ -256,8 +300,13 @@ impl Dashboard {
                         self.layout.get(&Widget::TomatoTimer).copied(),
                     );
                     if bounds.local(x, y).is_some() {
-                        self.drag =
-                            Some(DragState::arm(Widget::TomatoTimer, self.elapsed, x, y, bounds));
+                        self.drag = Some(DragState::arm(
+                            Widget::TomatoTimer,
+                            self.elapsed,
+                            x,
+                            y,
+                            bounds,
+                        ));
                         return;
                     }
                 }
@@ -303,6 +352,7 @@ impl Dashboard {
                     ..
                 } => {
                     let (w, h) = match *widget {
+                        Widget::Chess => chess::SIZE,
                         Widget::Clock => (clock::WIDTH as i32, clock::HEIGHT as i32),
                         Widget::TomatoTimer => (240, 68),
                         Widget::T3 => self.t3.panel_size(),
@@ -324,6 +374,10 @@ impl Dashboard {
                 }
             }
         }
+        let bounds = self.chess_bounds();
+        if self.chess.drag(x - bounds.0, y - bounds.1) {
+            return;
+        }
         if let Some((sx, sy, last_y)) = &mut self.pointer {
             let delta = *last_y - y;
             *last_y = y;
@@ -336,6 +390,8 @@ impl Dashboard {
 
     pub fn release(&mut self, x: i32, y: i32) {
         self.pointer = None;
+        let chess = self.chess_bounds();
+        self.chess.release(x - chess.0, y - chess.1);
         let t3_bounds = self.t3_bounds();
         match self.drag.take() {
             Some(DragState::Dragging {
@@ -381,7 +437,7 @@ impl Dashboard {
                     }
                 }
                 Widget::T3 => self.t3.release_in(t3_bounds, x, y),
-                Widget::Clock => {}
+                Widget::Clock | Widget::Chess => {}
             },
             None => self.t3.release_in(t3_bounds, x, y),
         }
@@ -400,7 +456,11 @@ impl Dashboard {
             return;
         }
         let (bar, reveal) = self.launcher_bounds();
-        if reveal == 0. && !self.timer.as_ref().is_some_and(TomatoTimer::finished) {
+        if reveal == 0.
+            && !self.chess.raised()
+            && self.chess_bounds().local(x, y).is_none()
+            && !self.timer.as_ref().is_some_and(TomatoTimer::finished)
+        {
             self.t3.scroll_panel_in(self.t3_bounds(), x, y, delta);
         }
         if !self.show_settings
@@ -423,29 +483,50 @@ impl Dashboard {
         let (bar, reveal) = self.launcher_bounds();
         let finished = self.timer.as_ref().is_some_and(TomatoTimer::finished);
 
-        if dragging.map(|d| d.0) != Some(Widget::Clock) {
-            let bounds = self.clock_bounds();
-            bounds.draw(&c, || clock::draw(&c, &self.fonts, now.naive_local(), dark))?;
-        }
-        if !finished && dragging.map(|d| d.0) != Some(Widget::T3) {
-            self.t3.draw_panel_at(&c, &self.fonts, dark, self.t3_bounds())?;
-        }
-        if dragging.map(|d| d.0) != Some(Widget::TomatoTimer) {
-            if let Some(timer) = &self.timer {
-                let bounds = self.slide.timer_bounds(
-                    timer,
-                    bar.top.min(bar.bottom),
-                    self.layout.get(&Widget::TomatoTimer).copied(),
-                );
-                bounds.draw(&c, || {
-                    timer.draw(&c, &self.fonts, self.elapsed, dark, bounds.2)
-                })?;
+        // Fade the other widgets as the enlarged board takes focus. Keep the
+        // landscape visible through its dither, without text behind the pieces.
+        let focus = self.chess.focus();
+        if focus < 1. {
+            if focus > 0. {
+                c.push_group();
             }
+            if dragging.map(|d| d.0) != Some(Widget::Clock) {
+                let bounds = self.clock_bounds();
+                bounds.draw(&c, || clock::draw(&c, &self.fonts, now.naive_local(), dark))?;
+            }
+            if !finished && dragging.map(|d| d.0) != Some(Widget::T3) {
+                self.t3
+                    .draw_panel_at(&c, &self.fonts, dark, self.t3_bounds())?;
+            }
+            if dragging.map(|d| d.0) != Some(Widget::TomatoTimer) {
+                if let Some(timer) = &self.timer {
+                    let bounds = self.slide.timer_bounds(
+                        timer,
+                        bar.top.min(bar.bottom),
+                        self.layout.get(&Widget::TomatoTimer).copied(),
+                    );
+                    bounds.draw(&c, || {
+                        timer.draw(&c, &self.fonts, self.elapsed, dark, bounds.2)
+                    })?;
+                }
+            }
+            if focus > 0. {
+                c.pop_group_to_source()?;
+                c.paint_with_alpha(1. - focus)?;
+            }
+        }
+        if (!finished || self.chess.raised())
+            && self.chess.progress() > 0.
+            && dragging.map(|d| d.0) != Some(Widget::Chess)
+        {
+            self.chess_bounds()
+                .draw(&c, || self.chess.draw(&c, &self.fonts))?;
         }
         if let Some((widget, x, y, started_at)) = dragging {
             let (w, h) = self.widget_size(widget);
             let elapsed_drag = self.elapsed.saturating_sub(started_at);
             widgets::draw_wiggling(&c, Rect(x, y, w, h), elapsed_drag, dark, || match widget {
+                Widget::Chess => self.chess.draw(&c, &self.fonts),
                 Widget::Clock => clock::draw(&c, &self.fonts, now.naive_local(), dark),
                 Widget::T3 => self.t3.draw_panel_local(&c, &self.fonts, dark, w),
                 Widget::TomatoTimer => {
@@ -461,7 +542,7 @@ impl Dashboard {
             launcher::draw(
                 &c,
                 edge,
-                self.slide.progress(),
+                [self.slide.progress(), self.chess.progress()],
                 self.t3.open,
                 reveal,
                 self.show_settings,
@@ -489,6 +570,23 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_chess_leaves_room_below_clock_and_above_timer() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        d.tap(768, 272);
+        d.update(SLIDE, None);
+        let clock = d.clock_bounds();
+        let board = d.chess_bounds();
+        assert_eq!(board.0, clock.0);
+        assert_eq!(board.1 - (clock.1 + clock.3), 16);
+
+        d.tap(768, 388);
+        d.update(SLIDE * 2, None);
+        let timer = d.slide.timer_bounds(d.timer.as_ref().unwrap(), 736, None);
+        let board = d.chess_bounds();
+        assert!(board.1 + board.3 <= timer.1);
+    }
+
     #[test]
     fn gear_uses_the_common_drawer_without_timeline_filters() {
         let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();

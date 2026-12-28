@@ -304,6 +304,7 @@ impl Service {
             "/status" => Ok(json!(*self.status.lock().unwrap())),
             "/load" => Ok(json!({
                 "weather":self.config.weather,
+                "chess":self.config.chess,
                 "email":self.config.email,
                 "calendar":self.config.calendar,
                 "rss":self.config.rss,
@@ -323,8 +324,12 @@ impl Service {
                     return Err("Missing weather settings");
                 }
                 let forget = v["forgetHey"] == true;
+                let chess = v.get("chess").is_some();
                 let automatic = v.get("automatic_updates").is_some();
                 let mut next: Config = serde_json::from_value(v).map_err(|_| "Invalid settings")?;
+                if !chess {
+                    next.chess = self.config.chess;
+                }
                 if !automatic {
                     next.automatic_updates = self.config.automatic_updates;
                 }

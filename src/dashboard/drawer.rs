@@ -1,3 +1,5 @@
+use super::ui::{Edge, Fonts};
+use cairo::Context;
 use std::time::Duration;
 // Fraction of the journey traveled by (top, bottom), every 30 ms.
 // The top whips out first, then the bottom swings through and springs back.
@@ -26,9 +28,35 @@ const CLOSE: &[(f64, f64)] = &[
     (1., 1.),
 ];
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Panel {
+    #[default]
+    Timeline,
+    Apps,
+    Settings,
+}
+
+pub fn heading(c: &Context, fonts: &Fonts, edge: Edge, title: &str) -> Result<(), cairo::Error> {
+    c.set_source_rgb(1., 1., 1.);
+    c.paint()?;
+    c.set_source_rgb(0., 0., 0.);
+    c.set_line_width(1.);
+    c.move_to(0.5, 0.);
+    c.line_to(edge.bottom as f64 + 0.5, super::HEIGHT.into());
+    c.stroke()?;
+    c.rectangle((edge.at(60) + 16).into(), 60., 368., 1.);
+    c.fill()?;
+    c.set_font_face(&fonts.primary);
+    c.set_font_size(48.);
+    c.move_to((edge.at(32) + 16).into(), 44.);
+    c.show_text(title)
+}
+
 #[derive(Default)]
 pub struct Drawer {
+    pub panel: Panel,
     pub open: bool,
+    progress_from: f64,
     from: (f64, f64),
     changed_at: Duration,
 }
@@ -36,6 +64,7 @@ pub struct Drawer {
 impl Drawer {
     pub fn toggle(&mut self, now: Duration) {
         self.from = self.reveal(now);
+        self.progress_from = self.progress(now);
         self.changed_at = now;
         self.open = !self.open;
     }
@@ -47,9 +76,25 @@ impl Drawer {
         }
     }
 
+    // Animate the contents independently of the spring in the edges.
+    pub fn progress(&self, now: Duration) -> f64 {
+        let t = (now - self.changed_at)
+            .div_duration_f64(self.duration())
+            .min(1.);
+        if self.open {
+            self.progress_from + (1. - self.progress_from) * t
+        } else {
+            // Lead the closing edge so icons shrink before they go offscreen.
+            self.progress_from * (1. - t) * (1. - 0.5 * t)
+        }
+    }
+
+    fn duration(&self) -> Duration {
+        BEAT * (self.keyframes().len() - 1) as u32
+    }
+
     pub fn animating(&self, now: Duration) -> bool {
-        (self.open || self.from != (0., 0.))
-            && now - self.changed_at < BEAT * (self.keyframes().len() - 1) as u32
+        (self.open || self.from != (0., 0.)) && now - self.changed_at < self.duration()
     }
 
     pub fn reveal(&self, now: Duration) -> (f64, f64) {

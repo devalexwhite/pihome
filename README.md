@@ -39,15 +39,21 @@ The clock uses the host’s local time. Both displays animate the landscape at u
 
 For manual use run `mise x rust@stable -- cargo run -- --preview` and open http://127.0.0.1:8480/. Stop with Ctrl+C. Restart after Rust or HTML changes.
 
+## Apps
+
+Tap the smiling pocket at the bottom right to open Apps. Tap an icon or its name to show or hide Chess, Tomato Timer, Verse by Dawn or T3 Code. A light grey underline marks each visible widget. Tap the X to return to the dashboard.
+
+The launcher keeps up to three shortcuts above the pocket, newest first. Tap a shortcut to close its widget. Opening a fourth app drops the oldest shortcut and leaves its widget running. The clock stays on the dashboard and always leaves all three slots available.
+
 ## Chess
 
-Tap the knight above the robot to play Pip. Tap a piece to see its legal moves, then tap a destination or drag the piece. Tap Pip to **Maximize**, **Restore** or **Restart**. Hold the lower player strip to reposition the compact board. The knight hides the game and brings it back. PiHome saves each move locally, including whose turn it is, so play can continue after the app closes.
+In Apps, tap the knight to play Pip. Tap a piece to see its legal moves, then tap a destination or drag the piece. Tap Pip to **Maximize**, **Restore** or **Restart**. Hold the lower player strip to reposition the compact board. The knight hides the game and brings it back. PiHome saves each move locally, including whose turn it is, so play can continue after the app closes.
 
 Under **Phone settings → Chess**, choose Easy, Medium or Hard and play as White or Black. Save to apply difficulty to the next search. Changing color leaves games in progress intact. Restart from Pip’s menu to use the new color. The bundled chess-rs engine plays offline.
 
 ## T3 Code sessions
 
-Tap the robot above the tomato to toggle active sessions, pending input and open pull requests. The visible list or open chat checks for changes one second after each successful read. Updates pause while you compose an answer. Tap a row to read up to 100 recent messages. Drag to scroll. For an answerable question, tap **ANSWER**, select an option or type a response, then tap **SEND ANSWER**. Approvals and secrets stay in T3.
+In Apps, tap the robot to toggle active sessions, pending input and open pull requests. The visible list or open chat checks for changes one second after each successful read. Updates pause while you compose an answer. Tap a row to read up to 100 recent messages. Drag to scroll. For an answerable question, tap **ANSWER**, select an option or type a response, then tap **SEND ANSWER**. Approvals and secrets stay in T3.
 
 PiHome looks for `t3` on the host PATH or in `~/.local/bin`. If missing, **INSTALL T3** runs the [official installer](https://t3.codes/install.sh) as the current user. Run `t3 connect` in a terminal afterward and sign in with T3 Connect.
 
@@ -57,7 +63,7 @@ For other machines on T3 Connect, open **Phone settings → Integrations → T3 
 
 ## Phone settings
 
-Tap the winking gear below the tomato. Scan the code with a phone on the same Wi-Fi and keep the drawer open while editing. Save applies changes immediately. Closing the drawer or waiting ten minutes ends the session. Reopen it for a new code. The temporary settings server listens on the Wi-Fi IPv4 address on TCP port 8481. The phone needs a direct route to that address.
+Open Apps and tap the winking Settings gear. Scan the code with a phone on the same Wi-Fi and keep the drawer open while editing. Save applies changes immediately. Closing the drawer or waiting ten minutes ends the session. Reopen it for a new code. The temporary settings server listens on the Wi-Fi IPv4 address on TCP port 8481. The phone needs a direct route to that address.
 
 On the Raspberry Pi, run the native application with NetworkManager, nmcli and systemd available. The desktop user needs permission to manage Wi-Fi and reboot. For shared networking install dnsmasq-base and use a Wi-Fi adapter with access point support. PiHome generates a self-signed HTTPS certificate per session. Check the SHA-256 fingerprint shown on the Pi against the browser certificate details before entering credentials. Use only a trusted network.
 

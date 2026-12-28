@@ -200,7 +200,11 @@ pub fn plan_title(plan: &ReadingPlan) -> String {
 }
 
 pub fn plan_detail(plan: &ReadingPlan) -> String {
-    let total = if plan.total > 0 { plan.total } else { plan.days };
+    let total = if plan.total > 0 {
+        plan.total
+    } else {
+        plan.days
+    };
     if plan.complete {
         return format!("Complete · {}/{}", plan.completed, total);
     }
@@ -253,14 +257,16 @@ pub fn timeline_events(daily: &DailyResponse, now: DateTime<Local>) -> Vec<Event
     events.push(Event {
         at: anchor,
         source: Source::VerseByDawn,
+        content: Default::default(),
         title: verse_title,
         detail: daily.verse.text.trim().to_owned(),
     });
 
-    for (i, plan) in daily.plans.iter().enumerate() {
+    for plan in &daily.plans {
         events.push(Event {
-            at: anchor + TimeDelta::minutes((i as i64 + 1) * 5),
+            at: anchor + TimeDelta::hours(12),
             source: Source::VerseByDawn,
+            content: Default::default(),
             title: plan_title(plan),
             detail: plan_detail(plan),
         });
@@ -394,15 +400,15 @@ mod tests {
 
         assert_eq!(events[1].title, "✓ The Gospel of John");
         assert_eq!(events[1].detail, "Done · D2 John 2 (1/21)");
-        assert_eq!(events[1].at.format("%H:%M").to_string(), "06:05");
+        assert_eq!(events[1].at.format("%H:%M").to_string(), "18:00");
 
         assert_eq!(events[2].title, "Proverbs");
         assert_eq!(events[2].detail, "Day 5 Proverbs 5 · 4/31");
-        assert_eq!(events[2].at.format("%H:%M").to_string(), "06:10");
+        assert_eq!(events[2].at.format("%H:%M").to_string(), "18:00");
 
         assert_eq!(events[3].title, "✓ Jude");
         assert_eq!(events[3].detail, "Complete · 1/1");
-        assert_eq!(events[3].at.format("%H:%M").to_string(), "06:15");
+        assert_eq!(events[3].at.format("%H:%M").to_string(), "18:00");
     }
 
     #[test]
@@ -435,7 +441,9 @@ mod tests {
                     .map(|h| h.value.as_str().to_owned());
                 if auth.as_deref() == Some("Bearer vbd_good_token") {
                     let mut resp = Response::from_string(SAMPLE_JSON).with_status_code(200);
-                    resp.add_header(Header::from_bytes("Content-Type", "application/json").unwrap());
+                    resp.add_header(
+                        Header::from_bytes("Content-Type", "application/json").unwrap(),
+                    );
                     req.respond(resp).unwrap();
                 } else {
                     req.respond(Response::from_string("Unauthorized").with_status_code(401))

@@ -1,7 +1,7 @@
 use crate::{
     dashboard::{
         landscape::Conditions,
-        timeline::{Event, Source},
+        timeline::{Content, Event, Source},
         Dashboard,
     },
     settings::{Config, Status},
@@ -56,17 +56,96 @@ pub fn get(url: &str, token: Option<&str>) -> Result<Vec<u8>> {
         .ok_or("Could not fetch data")
 }
 
-fn label(s: &str) -> String {
-    let clean = s
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('\0', "");
-    if clean.chars().count() > 27 {
-        format!("{}…", clean.chars().take(26).collect::<String>())
-    } else {
-        clean
+fn plain(value: &str) -> String {
+    if !value.contains('<') && !value.contains('&') {
+        return value.to_owned();
     }
+    html2text::from_read(value.as_bytes(), 62).unwrap_or_else(|_| value.to_owned())
+}
+
+fn contact(v: &Value) -> String {
+    if let Some(list) = v.as_array() {
+        return list
+            .iter()
+            .map(contact)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    let name = v["name"].as_str().or(v.as_str()).unwrap_or("");
+    match v["email_address"].as_str() {
+        Some(addr) if name.is_empty() => addr.into(),
+        Some(addr) if !addr.is_empty() => format!("{name} <{addr}>"),
+        _ => name.into(),
+    }
+}
+
+fn message(v: &Value) -> String {
+    let mut lines = Vec::new();
+    let sender = if v["sender"].is_null() {
+        &v["creator"]
+    } else {
+        &v["sender"]
+    };
+    for (label, field, key) in [
+        ("From", "from", ""),
+        ("To", "to", "directly"),
+        ("CC", "cc", "copied"),
+        ("BCC", "bcc", "blindcopied"),
+    ] {
+        let addr = [&v[field], &v["recipients"][field], &v["addressed"][key]]
+            .into_iter()
+            .chain((field == "from").then_some(sender))
+            .map(contact)
+            .find(|s| !s.is_empty())
+            .unwrap_or_else(|| "—".into());
+        lines.push(format!("{label}: {addr}"));
+    }
+    lines.push(String::new());
+    lines.push(if let Some(html) = v["content"].as_str() {
+        plain(html)
+    } else {
+        v["body"]
+            .as_str()
+            .or(v["summary"].as_str())
+            .unwrap_or("Message unavailable")
+            .into()
+    });
+    lines.join("\n")
+}
+
+fn calendar(v: &Value, at: DateTime<Local>) -> String {
+    let end = v["ends_at"]
+        .as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Local));
+    let time = if v["all_day"] == true {
+        "All day".into()
+    } else {
+        let mut t = at.format("%H:%M").to_string();
+        if let Some(end) = end {
+            let fmt = if end.date_naive() == at.date_naive() {
+                "%H:%M"
+            } else {
+                "%a, %b %-d %Y %H:%M"
+            };
+            t.push_str(&format!(" – {}", end.format(fmt)))
+        }
+        t
+    };
+    let location = v["location"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("—");
+    let notes = ["description", "notes", "details"]
+        .iter()
+        .find_map(|k| v[*k].as_str())
+        .unwrap_or("—");
+    let mut text = format!("Time: {time}\nLocation: {location}\n\n{}", plain(notes));
+    if let Some(link) = v["link"].as_str() {
+        text.push_str(&format!("\n{link}"))
+    }
+    text
 }
 
 fn feed(raw: &[u8]) -> Result<Vec<Event>> {
@@ -80,6 +159,16 @@ fn feed(raw: &[u8]) -> Result<Vec<Event>> {
         .into_iter()
         .filter_map(|e| {
             Some(Event {
+                content: Content {
+                    body: plain(
+                        e.content
+                            .and_then(|c| c.body)
+                            .or_else(|| e.summary.map(|s| s.content))
+                            .as_deref()
+                            .unwrap_or(""),
+                    ),
+                    topic: None,
+                },
                 source: Source::Rss,
                 at: e.published.or(e.updated)?.with_timezone(&Local),
                 title: e.title?.content,
@@ -109,7 +198,7 @@ fn rows(items: &Value, source: Source) -> Result<Vec<Event>> {
                 let title = if item["name"].as_str().is_some_and(|s| !s.is_empty()) {
                     &item["name"]
                 } else {
-                    &item["summary"]
+                    item.get("subject").unwrap_or(&item["summary"])
                 };
                 (at, title, item["creator"]["name"].as_str())
             }
@@ -143,6 +232,19 @@ fn rows(items: &Value, source: Source) -> Result<Vec<Event>> {
         events.push(Event {
             at,
             source,
+            content: if source == Source::Calendar {
+                Content {
+                    body: calendar(item, at),
+                    topic: None,
+                }
+            } else {
+                Content {
+                    body: message(item),
+                    topic: item["topic_id"]
+                        .as_u64()
+                        .filter(|_| item["body"].is_null() && item["content"].is_null()),
+                }
+            },
             title: title.as_str().unwrap_or("—").into(),
             detail: detail.unwrap_or("HEY").into(),
         });
@@ -180,12 +282,46 @@ fn hey(config: &Config, day: Option<&str>) -> Result<Value> {
         }
         return Ok(json);
     }
+    hey_cli(hey_command(), day)
+}
+fn hey_command() -> Command {
     let mut cmd = Command::new("timeout");
     if let Some(home) = env::home_dir() {
         let path = env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
         add_hey_paths(&mut cmd, &home, &path);
     }
-    hey_cli(cmd, day)
+    cmd
+}
+
+fn read_message(token: &str, topic: u64) -> Result<String> {
+    let data = if token.is_empty() {
+        let entries = run_hey(hey_command(), ["thread", "read", &topic.to_string()])?;
+        entries
+            .as_array()
+            .and_then(|a| {
+                a.iter()
+                    .rev()
+                    .find(|e| e["kind"].as_str().is_none_or(|k| k == "message"))
+            })
+            .cloned()
+            .ok_or("Message unavailable")?
+    } else {
+        let read = |path: String| -> Result<Value> {
+            serde_json::from_slice(&get(
+                &format!("https://app.hey.com/{path}.json"),
+                Some(token),
+            )?)
+            .map_err(|_| "Invalid message")
+        };
+        let entries = read(format!("topics/{topic}/entries"))?;
+        let id = entries
+            .as_array()
+            .and_then(|a| a.iter().find(|e| e["kind"] == "message"))
+            .and_then(|e| e["id"].as_u64())
+            .ok_or("Message unavailable")?;
+        read(format!("messages/{id}"))?
+    };
+    Ok(message(&data))
 }
 
 // The systemd user service doesn't source the desktop user's shell profile.
@@ -206,11 +342,14 @@ fn add_hey_paths(cmd: &mut Command, home: &Path, path: &std::ffi::OsStr) {
     }
 }
 
-fn hey_cli(mut cmd: Command, day: Option<&str>) -> Result<Value> {
+fn hey_cli(cmd: Command, day: Option<&str>) -> Result<Value> {
     let args = match day {
         Some(day) => ["event", "day", day],
         None => ["box", "view", "imbox"],
     };
+    run_hey(cmd, args)
+}
+fn run_hey(mut cmd: Command, args: [&str; 3]) -> Result<Value> {
     cmd.args(["15", "hey", "--json"]).args(args);
 
     let output = cmd.output().map_err(|_| "Cannot run timeout")?;
@@ -277,8 +416,7 @@ fn fetch(source: Source, c: &Config) -> Result<Reading> {
             }
         }
         Source::VerseByDawn => {
-            let daily =
-                crate::verse_by_dawn::fetch(&c.verse_by_dawn_url, &c.verse_by_dawn_token)?;
+            let daily = crate::verse_by_dawn::fetch(&c.verse_by_dawn_url, &c.verse_by_dawn_token)?;
             let events = crate::verse_by_dawn::timeline_events(&daily, Local::now());
             return Ok(Reading {
                 events,
@@ -425,6 +563,14 @@ impl Sources {
         config: &Config,
         now: Duration,
     ) -> Option<Conditions> {
+        if let Some((topic, send)) = d.timeline.mail_request.take() {
+            let token = config.hey_token.clone();
+            if config.email {
+                thread::spawn(move || {
+                    let _ = send.send(read_message(&token, topic));
+                });
+            }
+        }
         if d.timeline.take_request() {
             for worker in &mut self.workers {
                 if worker.source.enabled(config) {
@@ -463,7 +609,7 @@ impl Sources {
             worker.failed = !result.as_ref().is_ok_and(|r| r.failed_feeds == 0);
             let status = match result {
                 Ok(Reading {
-                    mut events,
+                    events,
                     conditions,
                     daily_verse,
                     failed_feeds,
@@ -475,10 +621,6 @@ impl Sources {
                         d.verse.set_data(daily);
                     }
                     d.timeline.events.retain(|e| e.source != source);
-                    for e in &mut events {
-                        e.title = label(&e.title);
-                        e.detail = label(&e.detail);
-                    }
                     d.timeline.events.extend(events);
                     if failed_feeds == 0 {
                         format!("Updated {}", Local::now().format("%H:%M"))
@@ -636,7 +778,7 @@ esac
     }
 
     #[test]
-    fn provider_rows_keep_source_time_and_only_display_fields() {
+    fn provider_rows_keep_source_time_and_display_fields() {
         let t = "2026-12-27T15:00:00-05:00";
         for (source, item, title, detail) in [
             (
@@ -675,6 +817,24 @@ esac
         );
         assert!(rows(&Value::Null, Source::Email).unwrap().is_empty());
         assert!(rows(&json!([{}]), Source::Email).is_err());
-        assert_eq!(label("line\n two\0"), "line two");
+        assert_eq!(
+            crate::dashboard::timeline::label("line\n two\0"),
+            "line two"
+        );
+    }
+}
+
+#[test]
+fn message_includes_addresses_and_readable_body() {
+    let data = serde_json::json!({"creator":{"name":"Lee","email_address":"lee@example.org"},"addressed":{"directly":["to@example.org"],"copied":["cc@example.org"],"blindcopied":["hidden@example.org"]},"content":"<p>Hello &amp; welcome</p>"});
+    let body = message(&data);
+    for text in [
+        "From: Lee <lee@example.org>",
+        "To: to@example.org",
+        "CC: cc@example.org",
+        "BCC: hidden@example.org",
+        "Hello & welcome",
+    ] {
+        assert!(body.contains(text), "{body}");
     }
 }

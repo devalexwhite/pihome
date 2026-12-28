@@ -11,10 +11,9 @@ const MAX_CARD_LINES: usize = 4;
 const CARD_CHARS: usize = 35;
 const MODAL_CHARS: usize = 62;
 const SLIDE: Duration = Duration::from_millis(180);
-const POP: Duration = Duration::from_millis(240);
-const WINDOW: Rect = Rect(64, 32, 672, 416);
-const CLOSE: Rect = Rect(608, 8, 56, 48);
-
+use super::dialog::Dialog;
+#[cfg(test)]
+use super::dialog::{CLOSE, POP, WINDOW};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum State {
     #[default]
@@ -29,14 +28,9 @@ pub struct Module {
     pub open: bool,
     pub state: State,
     slide: Duration,
-    pop: Duration,
-    modal_open: bool,
-    closing: bool,
-    origin_x: i32,
-    origin_y: i32,
+    pub dialog: Dialog,
     pressed: Option<(i32, i32)>,
-    scroll: i32,
-    modal_lines: Vec<(bool, String)>,
+
     retry_requested: bool,
     now: Duration,
 }
@@ -46,18 +40,13 @@ impl Module {
         self.open = !self.open;
         self.pressed = None;
         if !self.open {
-            self.modal_open = false;
-            self.closing = false;
-            self.pop = Duration::ZERO;
+            self.dialog = Dialog::default();
         }
     }
 
     pub fn set_unconfigured(&mut self) {
         self.state = State::Unconfigured;
-        self.modal_lines.clear();
-        self.modal_open = false;
-        self.closing = false;
-        self.pop = Duration::ZERO;
+        self.dialog = Dialog::default();
     }
 
     pub fn set_loading(&mut self) {
@@ -67,17 +56,30 @@ impl Module {
     }
 
     pub fn set_data(&mut self, data: DailyResponse) {
-        self.modal_lines = build_modal_lines(&data);
-        self.scroll = self.scroll.clamp(0, self.max_scroll());
+        let daily = &data;
+        let subtitle = match (
+            daily.verse.translation.trim().is_empty(),
+            daily.label.trim().is_empty(),
+        ) {
+            (false, false) => format!(
+                "{} · {}",
+                daily.verse.translation.trim(),
+                daily.label.trim()
+            ),
+            (false, true) => daily.verse.translation.trim().to_owned(),
+            (true, false) => daily.label.trim().to_owned(),
+            (true, true) => daily.date.trim().to_owned(),
+        };
+        self.dialog.title = truncate_chars(&daily.verse.reference, 30);
+        self.dialog.subtitle = subtitle;
+        self.dialog.modal_lines = build_modal_lines(&data);
+        self.dialog.scroll(0);
         self.state = State::Loaded(data);
     }
 
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.state = State::Error(message.into());
-        self.modal_lines.clear();
-        self.modal_open = false;
-        self.closing = false;
-        self.pop = Duration::ZERO;
+        self.dialog = Dialog::default();
     }
 
     pub fn take_retry(&mut self) -> bool {
@@ -85,7 +87,7 @@ impl Module {
     }
 
     pub fn modal(&self) -> bool {
-        self.modal_open || self.closing
+        self.dialog.modal()
     }
 
     pub fn progress(&self) -> f64 {
@@ -100,22 +102,10 @@ impl Module {
         } else {
             self.slide.saturating_sub(dt)
         };
-        if self.closing {
-            self.pop = self.pop.saturating_sub(dt);
-            if self.pop.is_zero() {
-                self.closing = false;
-                self.modal_open = false;
-                self.scroll = 0;
-            }
-        } else if self.modal_open {
-            self.pop = (self.pop + dt).min(POP);
-        }
+        self.dialog.update(dt);
     }
-
     pub fn animating(&self) -> bool {
-        self.slide != if self.open { SLIDE } else { Duration::ZERO }
-            || self.closing
-            || (self.modal_open && self.pop < POP)
+        self.slide != if self.open { SLIDE } else { Duration::ZERO } || self.dialog.animating()
     }
 
     fn body_lines(&self) -> Vec<String> {
@@ -142,13 +132,9 @@ impl Module {
         let (w, h) = self.panel_size();
         let t = self.progress();
         let ease = (1. - t).powi(3);
-        let p = anchor.map_or(
-            super::widgets::Point {
-                x: 720 - w,
-                y: 16,
-            },
-            |(x, y)| super::widgets::clamp(x, y, w, h),
-        );
+        let p = anchor.map_or(super::widgets::Point { x: 720 - w, y: 16 }, |(x, y)| {
+            super::widgets::clamp(x, y, w, h)
+        });
         let y = if p.y + h / 2 < super::HEIGHT as i32 / 2 {
             p.y - ((p.y + h) as f64 * ease).round() as i32
         } else {
@@ -183,39 +169,10 @@ impl Module {
                 self.state = State::Loading;
             }
             State::Loaded(_) => {
-                self.modal_open = true;
-                self.closing = false;
-                self.scroll = 0;
-                self.origin_x = bounds.0 + bounds.2 / 2;
-                self.origin_y = bounds.1 + bounds.3 / 2;
+                self.dialog
+                    .open(bounds.0 + bounds.2 / 2, bounds.1 + bounds.3 / 2);
             }
             State::Unconfigured | State::Loading => {}
-        }
-    }
-
-    fn max_scroll(&self) -> i32 {
-        (self.modal_lines.len() as i32 * 24 + 16 - 324).max(0)
-    }
-
-    pub fn scroll(&mut self, delta: i32) {
-        if self.modal_open {
-            self.scroll = self
-                .scroll
-                .saturating_add(delta)
-                .clamp(0, self.max_scroll());
-        }
-    }
-
-    pub fn tap_modal(&mut self, x: i32, y: i32) {
-        if self.closing || self.pop < POP {
-            return;
-        }
-        let Some((lx, ly)) = WINDOW.local(x, y) else {
-            self.closing = true;
-            return;
-        };
-        if CLOSE.local(lx, ly).is_some() {
-            self.closing = true;
         }
     }
 
@@ -229,7 +186,9 @@ impl Module {
         if self.slide.is_zero() {
             return Ok(());
         }
-        bounds.draw(c, || self.draw_panel_local(c, fonts, dark, bounds.2, bounds.3))
+        bounds.draw(c, || {
+            self.draw_panel_local(c, fonts, dark, bounds.2, bounds.3)
+        })
     }
 
     pub fn draw_panel_local(
@@ -355,123 +314,6 @@ impl Module {
 
         Ok(())
     }
-
-    pub fn draw_modal(&self, c: &Context, fonts: &Fonts) -> Result<(), cairo::Error> {
-        if !self.modal() {
-            return Ok(());
-        }
-        let State::Loaded(daily) = &self.state else {
-            return Ok(());
-        };
-        let t = self.pop.as_secs_f64() / POP.as_secs_f64();
-        let width_scale = 1. - (1. - (t * 1.6).min(1.)).powi(3);
-        let u = ((t - 0.12) / 0.88).max(0.) - 1.;
-        let height_scale = 1. + 2.6 * u.powi(3) + 1.6 * u.powi(2);
-
-        c.set_source_rgba(1., 1., 1., 0.68 * t);
-        c.paint()?;
-
-        c.save()?;
-        let ox = if self.origin_x == 0 {
-            536.
-        } else {
-            self.origin_x as f64
-        };
-        let oy = if self.origin_y == 0 {
-            96.
-        } else {
-            self.origin_y as f64
-        };
-        c.translate(
-            ox + (400. - ox) * width_scale,
-            oy + (240. - oy) * height_scale,
-        );
-        c.scale(0.5 + width_scale * 0.5, 0.12 + height_scale * 0.88);
-        c.translate(-336., -208.);
-
-        Rect(0, 0, 672, 416).draw(c, || {
-            // Crisp paper card
-            c.set_source_rgb(0., 0., 0.);
-            c.rectangle(0., 0., 672., 416.);
-            c.fill()?;
-            c.set_source_rgb(1., 1., 1.);
-            c.rectangle(1., 1., 670., 414.);
-            c.fill()?;
-
-            // Close X
-            c.set_source_rgb(0., 0., 0.);
-            c.set_line_width(3.);
-            c.move_to(626., 22.);
-            c.line_to(646., 42.);
-            c.move_to(646., 22.);
-            c.line_to(626., 42.);
-            c.stroke()?;
-
-            // Title & subtitle
-            c.set_font_face(&fonts.primary);
-            c.set_font_size(40.);
-            c.set_source_rgb(0., 0., 0.);
-            c.move_to(20., 40.);
-            c.show_text(&truncate_chars(&daily.verse.reference, 30))?;
-
-            c.set_font_face(&fonts.secondary);
-            c.set_font_size(16.);
-            c.set_source_rgb(0.33, 0.33, 0.33);
-            let subtitle = match (
-                daily.verse.translation.trim().is_empty(),
-                daily.label.trim().is_empty(),
-            ) {
-                (false, false) => format!(
-                    "{} · {}",
-                    daily.verse.translation.trim(),
-                    daily.label.trim()
-                ),
-                (false, true) => daily.verse.translation.trim().to_owned(),
-                (true, false) => daily.label.trim().to_owned(),
-                (true, true) => daily.date.trim().to_owned(),
-            };
-            c.move_to(20., 62.);
-            c.show_text(&subtitle)?;
-
-            c.set_source_rgb(0.75, 0.75, 0.75);
-            c.rectangle(16., 74., 640., 1.);
-            c.fill()?;
-
-            // Scrollable body
-            let view_h = 324;
-            Rect(16, 80, 640, view_h).draw(c, || {
-                c.set_font_face(&fonts.secondary);
-                c.set_font_size(16.);
-                let start = (self.scroll / 24) as usize;
-                for (i, (heading, line)) in self
-                    .modal_lines
-                    .iter()
-                    .enumerate()
-                    .skip(start)
-                    .take(16)
-                {
-                    let y = 24 + i as i32 * 24 - self.scroll;
-                    if *heading {
-                        c.set_source_rgb(0.33, 0.33, 0.33);
-                    } else {
-                        c.set_source_rgb(0., 0., 0.);
-                    }
-                    c.move_to(4., y.into());
-                    c.show_text(line)?;
-                }
-                if self.max_scroll() > 0 {
-                    let h = (view_h * view_h / (view_h + self.max_scroll())).max(16);
-                    let sy = ((view_h - h) as i64 * self.scroll as i64 / self.max_scroll() as i64)
-                        as i32;
-                    c.set_source_rgb(0.33, 0.33, 0.33);
-                    c.rectangle(636., sy.into(), 4., h.into());
-                    c.fill()?;
-                }
-                Ok(())
-            })
-        })?;
-        c.restore()
-    }
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -479,7 +321,10 @@ fn truncate_chars(s: &str, max: usize) -> String {
     if clean.chars().count() > max {
         format!(
             "{}…",
-            clean.chars().take(max.saturating_sub(1)).collect::<String>()
+            clean
+                .chars()
+                .take(max.saturating_sub(1))
+                .collect::<String>()
         )
     } else {
         clean
@@ -698,9 +543,10 @@ mod tests {
         m.update(SLIDE + POP);
         let image = ImageSurface::create(Format::ARgb32, 800, 480).unwrap();
         let c = Context::new(&image).unwrap();
-        m.draw_modal(&c, &fonts).unwrap();
+        m.dialog.draw_modal(&c, &fonts).unwrap();
 
-        m.tap_modal(WINDOW.0 + CLOSE.0 + 10, WINDOW.1 + CLOSE.1 + 10);
+        m.dialog
+            .tap_modal(WINDOW.0 + CLOSE.0 + 10, WINDOW.1 + CLOSE.1 + 10);
         m.update(SLIDE + POP * 2);
         assert!(!m.modal());
     }

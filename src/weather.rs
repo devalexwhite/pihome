@@ -59,23 +59,46 @@ pub fn fetch(w: &Weather) -> Result<(Conditions, Vec<Event>), &'static str> {
     );
     let data: Forecast =
         serde_json::from_slice(&get(&url, None)?).map_err(|_| "Invalid forecast")?;
-    let h = data.hourly;
-    let events = h
-        .time
-        .into_iter()
-        .zip(h.temperature_2m)
-        .zip(h.weather_code)
-        .filter_map(|((t, temp), code)| {
-            Some(Event {
-                at: DateTime::from_timestamp(t, 0)?.with_timezone(&Local),
-                source: Source::Weather,
-                title: format!("{:.0}°{} · {}", temp?, w.units, description(code?)),
-                detail: w.location.clone(),
-            })
-        })
-        .collect();
+    let events = changes(data.hourly, w);
     Ok((
         Conditions::from_code(data.current.weather_code, data.current.cloud_cover),
         events,
     ))
+}
+
+fn changes(h: Hourly, w: &Weather) -> Vec<Event> {
+    let mut previous = None;
+    h.time
+        .into_iter()
+        .zip(h.temperature_2m)
+        .zip(h.weather_code)
+        .filter_map(|((t, temp), code)| {
+            let condition = description(code?);
+            let temp = temp?;
+            if previous.replace(condition)? == condition {
+                return None;
+            }
+            Some(Event {
+                content: Default::default(),
+                at: DateTime::from_timestamp(t, 0)?.with_timezone(&Local),
+                source: Source::Weather,
+                title: format!("{:.0}°{} · {}", temp, w.units, condition),
+                detail: w.location.clone(),
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn only_displayed_condition_changes_create_rows() {
+    let h = Hourly {
+        time: vec![0, 3600, 7200, 10800, 14400],
+        temperature_2m: vec![Some(40.), Some(42.), Some(43.), Some(42.), Some(41.)],
+        weather_code: vec![Some(3), Some(3), Some(61), Some(65), Some(3)],
+    };
+    let events = changes(h, &Weather::default());
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].at.timestamp(), 7200);
+    assert!(events[0].title.ends_with("Rain"));
+    assert!(events[1].title.ends_with("Overcast"));
 }

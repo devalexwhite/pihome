@@ -665,6 +665,7 @@ mod tests {
             state: t3::State::Working,
             pr: None,
             environment: None,
+            endpoint: None,
         }])));
         d.update(Duration::from_millis(200), None);
         let before = d.t3_bounds();

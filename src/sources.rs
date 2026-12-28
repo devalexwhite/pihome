@@ -6,7 +6,7 @@ use crate::{
     },
     settings::{Config, Status},
 };
-use chrono::{DateTime, Local, TimeDelta};
+use chrono::{DateTime, Local, NaiveDate, TimeDelta, TimeZone};
 use serde_json::Value;
 use std::{
     env,
@@ -90,37 +90,58 @@ fn feed(raw: &[u8]) -> Result<Vec<Event>> {
 }
 
 fn rows(items: &Value, source: Source) -> Result<Vec<Event>> {
+    if items.is_null() {
+        return Ok(Vec::new());
+    }
     let items = items.as_array().ok_or("Unexpected response")?;
     let mut events = Vec::new();
     for item in items {
-        let (time, title, detail) = match source {
-            Source::Email => (
-                "created_at",
-                if item["name"].as_str().is_some_and(|s| !s.is_empty()) {
+        let (at, title, detail) = match source {
+            Source::Email => {
+                let at = ["active_at", "updated_at", "created_at"]
+                    .into_iter()
+                    .find_map(|field| {
+                        item[field]
+                            .as_str()
+                            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    })
+                    .map(|dt| dt.with_timezone(&Local));
+                let title = if item["name"].as_str().is_some_and(|s| !s.is_empty()) {
                     &item["name"]
                 } else {
                     &item["summary"]
-                },
-                item["creator"]["name"].as_str(),
-            ),
-            Source::Calendar => (
-                "starts_at",
-                &item["title"],
-                item["location"]
+                };
+                (at, title, item["creator"]["name"].as_str())
+            }
+            Source::Calendar => {
+                let starts = item["starts_at"].as_str();
+                let at = if item["all_day"] == true {
+                    starts
+                        .and_then(|s| s.get(..10))
+                        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .and_then(|dt| Local.from_local_datetime(&dt).earliest())
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    starts
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .map(|dt| dt.with_timezone(&Local))
+                });
+                let detail = item["location"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .or(item["calendar"]["name"].as_str()),
-            ),
+                    .or(item["calendar"]["name"].as_str());
+                (at, &item["title"], detail)
+            }
             _ => unreachable!(),
         };
-        let Some(at) = item[time]
-            .as_str()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        else {
+        let Some(at) = at else {
             continue;
         };
         events.push(Event {
-            at: at.with_timezone(&Local),
+            at,
             source,
             title: title.as_str().unwrap_or("—").into(),
             detail: detail.unwrap_or("HEY").into(),
@@ -168,9 +189,18 @@ fn hey(config: &Config, day: Option<&str>) -> Result<Value> {
 }
 
 // The systemd user service doesn't source the desktop user's shell profile.
-// Keep PATH precedence, then try both locations used by HEY's installer.
+// Keep PATH precedence, then try common user/package-manager install locations
+// including HEY's installer and mise shims.
 fn add_hey_paths(cmd: &mut Command, home: &Path, path: &std::ffi::OsStr) {
-    let dirs = [home.join("bin"), home.join(".local/bin")];
+    let dirs = [
+        home.join("bin"),
+        home.join(".local/bin"),
+        home.join(".local/share/mise/shims"),
+        home.join("go/bin"),
+        Path::new("/usr/local/bin").to_path_buf(),
+        Path::new("/home/linuxbrew/.linuxbrew/bin").to_path_buf(),
+        Path::new("/opt/homebrew/bin").to_path_buf(),
+    ];
     if let Ok(path) = env::join_paths(env::split_paths(path).chain(dirs)) {
         cmd.env("PATH", path);
     }
@@ -234,7 +264,15 @@ fn fetch(source: Source, c: &Config) -> Result<Reading> {
             let today = Local::now().date_naive();
             for i in -1..=1 {
                 let date = (today + TimeDelta::days(i)).to_string();
-                events.extend(rows(&hey(c, Some(&date))?, source)?);
+                for event in rows(&hey(c, Some(&date))?, source)? {
+                    if !events.iter().any(|existing| {
+                        existing.at == event.at
+                            && existing.title == event.title
+                            && existing.detail == event.detail
+                    }) {
+                        events.push(event);
+                    }
+                }
             }
         }
     }
@@ -448,9 +486,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn service_finds_hey_in_both_user_install_locations() {
+    fn service_finds_hey_in_user_and_mise_locations() {
         use std::{fs, os::unix::fs::PermissionsExt};
-        for dir in ["bin", ".local/bin"] {
+        for dir in ["bin", ".local/bin", ".local/share/mise/shims"] {
             let home = tempfile::tempdir().unwrap();
             let bin = home.path().join(dir);
             fs::create_dir_all(&bin).unwrap();
@@ -579,6 +617,22 @@ esac
             assert_eq!(events[0].detail, detail);
             assert_eq!(events[0].source, source);
         }
+        let active = rows(
+            &json!([{"name":"Thread","creator":{"name":"Sender"},"created_at":"2026-12-20T10:00:00Z","active_at":t}]),
+            Source::Email,
+        )
+        .unwrap();
+        assert_eq!(active[0].at, DateTime::parse_from_rfc3339(t).unwrap());
+        let all_day = rows(
+            &json!([{"title":"Holiday","all_day":true,"starts_at":"2026-12-27T00:00:00Z"}]),
+            Source::Calendar,
+        )
+        .unwrap();
+        assert_eq!(
+            all_day[0].at.date_naive(),
+            NaiveDate::from_ymd_opt(2026, 12, 27).unwrap()
+        );
+        assert!(rows(&Value::Null, Source::Email).unwrap().is_empty());
         assert!(rows(&json!([{}]), Source::Email).is_err());
         assert_eq!(label("line\n two\0"), "line two");
     }

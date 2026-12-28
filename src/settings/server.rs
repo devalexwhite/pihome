@@ -19,6 +19,7 @@ pub(super) struct Service {
     pub device: bool,
     pub send: Sender<Config>,
     pub status: Status,
+    pub oauth: Option<crate::t3::PendingOAuth>,
 }
 
 enum Action {
@@ -36,6 +37,18 @@ fn respond(request: Request, code: u16, mime: &str, body: impl Into<Vec<u8>>) {
         ("Referrer-Policy", "no-referrer"),
         ("X-Frame-Options", "DENY"),
         ("Content-Security-Policy", policy),
+    ] {
+        response.add_header(Header::from_bytes(name, value).unwrap());
+    }
+    let _ = request.respond(response);
+}
+
+fn redirect(request: Request, location: &str) {
+    let mut response = Response::from_data(Vec::new()).with_status_code(302);
+    for (name, value) in [
+        ("Location", location),
+        ("Cache-Control", "no-store"),
+        ("Referrer-Policy", "no-referrer"),
     ] {
         response.add_header(Header::from_bytes(name, value).unwrap());
     }
@@ -100,7 +113,8 @@ impl Service {
             }
             .map_err(|_| "Settings port 8481 unavailable")?;
             let token = secret();
-            let link = format!("{scheme}://{ip}:8481/#{token}");
+            let origin = format!("{scheme}://{ip}:8481");
+            let link = format!("{origin}/#{token}");
             screen
                 .send(Screen::Ready {
                     link,
@@ -125,7 +139,7 @@ impl Service {
                 if closed() || Instant::now() >= deadline {
                     return Err("Settings link expired");
                 }
-                if let Some(action) = self.handle(req, &token, &network) {
+                if let Some(action) = self.handle(req, &token, &network, &origin) {
                     drop(server);
                     match action {
                         Action::Update(update) => {
@@ -160,15 +174,90 @@ impl Service {
         Ok(())
     }
 
-    fn handle(&mut self, mut req: Request, token: &str, network: &Network) -> Option<Action> {
+    fn t3_list(&self) -> Value {
+        json!(self
+            .config
+            .t3_endpoints
+            .iter()
+            .map(|e| json!({
+                "url": e.url,
+                "label": e.label,
+                "connected": !e.token.is_empty()
+            }))
+            .collect::<Vec<_>>())
+    }
+
+    fn handle(
+        &mut self,
+        mut req: Request,
+        token: &str,
+        network: &Network,
+        origin: &str,
+    ) -> Option<Action> {
+        let (path, query) = req.url().split_once('?').unwrap_or((req.url(), ""));
         if req.method() == &Method::Get {
-            match req.url() {
+            match path {
                 "/" => respond(
                     req,
                     200,
                     "text/html; charset=utf-8",
                     include_str!("mobile.html"),
                 ),
+                "/t3/callback" => {
+                    let mut code = String::new();
+                    let mut state = String::new();
+                    let mut error = String::new();
+                    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+                        match k.as_ref() {
+                            "code" => code = v.into_owned(),
+                            "state" => state = v.into_owned(),
+                            "error" => error = v.into_owned(),
+                            _ => {}
+                        }
+                    }
+                    let pending = self.oauth.take();
+                    if !error.is_empty() {
+                        redirect(
+                            req,
+                            if error == "access_denied" {
+                                "/?t3=denied"
+                            } else {
+                                "/?t3=error"
+                            },
+                        );
+                        return None;
+                    }
+                    let Some(pending) = pending else {
+                        redirect(req, "/?t3=error");
+                        return None;
+                    };
+                    match crate::t3::oauth_finish(&pending, &code, &state) {
+                        Ok(endpoint) => {
+                            let mut next = self.config.clone();
+                            if let Some(existing) = next
+                                .t3_endpoints
+                                .iter_mut()
+                                .find(|e| e.url == endpoint.url)
+                            {
+                                *existing = endpoint;
+                            } else if next.t3_endpoints.len() < 8 {
+                                next.t3_endpoints.push(endpoint);
+                            } else {
+                                redirect(req, "/?t3=limit");
+                                return None;
+                            }
+                            if next.save(&self.path).is_ok()
+                                && self.send.send(next.clone()).is_ok()
+                            {
+                                self.config = next;
+                                redirect(req, "/?t3=connected");
+                            } else {
+                                redirect(req, "/?t3=error");
+                            }
+                        }
+                        Err(_) => redirect(req, "/?t3=error"),
+                    }
+                }
                 "/jersey.ttf" => respond(
                     req,
                     200,
@@ -194,7 +283,8 @@ impl Service {
             return None;
         }
         let mut action = None;
-        let result = body(&mut req).and_then(|v| self.api(req.url(), v, network, &mut action));
+        let path = path.to_owned();
+        let result = body(&mut req).and_then(|v| self.api(&path, v, network, origin, &mut action));
         match result {
             Ok(data) => respond(req, 200, "application/json", data.to_string()),
             Err(msg) => respond(req, 400, "text/plain", msg),
@@ -207,6 +297,7 @@ impl Service {
         path: &str,
         v: Value,
         network: &Network,
+        origin: &str,
         action: &mut Option<Action>,
     ) -> Result<Value, &'static str> {
         match path {
@@ -217,6 +308,8 @@ impl Service {
                 "calendar":self.config.calendar,
                 "rss":self.config.rss,
                 "hasHey":!self.config.hey_token.is_empty(),
+                "t3":self.t3_list(),
+                "t3OAuthSupported":self.device || network.ip.is_loopback(),
                 "ssid":network.ssid,
                 "device":self.device,
                 "version":update::VERSION,
@@ -240,6 +333,7 @@ impl Service {
                 } else if next.hey_token.is_empty() {
                     next.hey_token = self.config.hey_token.clone()
                 }
+                next.t3_endpoints = self.config.t3_endpoints.clone();
                 next.widgets = self.config.widgets.clone();
                 next.validate()?;
                 next.save(&self.path).map_err(|_| "Cannot save settings")?;
@@ -248,6 +342,33 @@ impl Service {
                     .send(self.config.clone())
                     .map_err(|_| "Dashboard closed")?;
                 Ok(json!({"hasHey":!self.config.hey_token.is_empty()}))
+            }
+            "/t3/start" => {
+                let raw_url = v["url"].as_str().unwrap_or("");
+                if self.config.t3_endpoints.len() >= 8
+                    && !self
+                        .config
+                        .t3_endpoints
+                        .iter()
+                        .any(|e| e.url == raw_url.trim())
+                {
+                    return Err("Remove a T3 host before adding another");
+                }
+                let redirect_uri = format!("{origin}/t3/callback");
+                let (authorize_url, pending) = crate::t3::oauth_start(raw_url, &redirect_uri)?;
+                self.oauth = Some(pending);
+                Ok(json!({"authorizeUrl": authorize_url}))
+            }
+            "/t3/remove" => {
+                let url = v["url"].as_str().ok_or("Missing T3 URL")?;
+                let mut next = self.config.clone();
+                next.t3_endpoints.retain(|e| e.url != url);
+                next.save(&self.path).map_err(|_| "Cannot save settings")?;
+                self.config = next;
+                self.send
+                    .send(self.config.clone())
+                    .map_err(|_| "Dashboard closed")?;
+                Ok(json!({"t3": self.t3_list()}))
             }
             "/wifi" if self.device => {
                 let ssid = v["ssid"].as_str().unwrap_or("");

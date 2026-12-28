@@ -39,6 +39,14 @@ impl Default for Weather {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct T3Endpoint {
+    pub url: String,
+    pub label: String,
+    pub token: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -48,6 +56,7 @@ pub struct Config {
     pub email: bool,
     pub calendar: bool,
     pub hey_token: String,
+    pub t3_endpoints: Vec<T3Endpoint>,
     #[serde(default, skip_serializing_if = "Layout::is_empty")]
     pub widgets: Layout,
 }
@@ -61,9 +70,24 @@ impl Default for Config {
             email: false,
             calendar: false,
             hey_token: String::new(),
+            t3_endpoints: Vec::new(),
             widgets: Layout::new(),
         }
     }
+}
+
+pub fn valid_mcp_url(link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|u| {
+        let allowed = u.scheme() == "https"
+            || (u.scheme() == "http"
+                && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")));
+        allowed
+            && u.host().is_some()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+    })
 }
 
 impl Config {
@@ -108,6 +132,16 @@ impl Config {
         }
         if !self.hey_token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("Check the access token.");
+        }
+        if self.t3_endpoints.len() > 8
+            || self.t3_endpoints.iter().any(|e| {
+                !valid_mcp_url(&e.url)
+                    || e.label.len() > 80
+                    || e.label.chars().any(char::is_control)
+                    || !e.token.bytes().all(|b| b.is_ascii_graphic())
+            })
+        {
+            return Err("Check the T3 MCP settings.");
         }
         if self
             .widgets
@@ -208,6 +242,10 @@ impl Host {
         })
     }
 
+    pub fn t3_endpoints(&self) -> &[T3Endpoint] {
+        &self.config.t3_endpoints
+    }
+
     pub fn apply_layout(&self, d: &mut Dashboard) {
         d.set_layout(self.config.widgets.clone());
     }
@@ -269,6 +307,7 @@ impl Host {
                 device: self.device,
                 send: self.send.clone(),
                 status: self.status.clone(),
+                oauth: None,
             };
             let lock = self.network_lock.clone();
             thread::spawn(move || {

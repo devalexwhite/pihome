@@ -29,10 +29,13 @@ pub struct Session {
     pub state: State,
     pub pr: Option<u64>,
     pub environment: Option<String>,
+    pub endpoint: Option<String>,
 }
 impl Session {
     fn same_thread(&self, other: &Self) -> bool {
-        self.id == other.id && self.environment == other.environment
+        self.id == other.id
+            && self.environment == other.environment
+            && self.endpoint == other.endpoint
     }
 }
 #[derive(PartialEq, Debug)]
@@ -527,6 +530,7 @@ mod tests {
             state,
             pr: (state == State::Pr).then_some(42),
             environment: None,
+            endpoint: None,
         }
     }
     fn open() -> Module {

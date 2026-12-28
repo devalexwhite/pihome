@@ -47,7 +47,7 @@ On the Raspberry Pi, run the native application with NetworkManager, nmcli and s
 
 If the Pi is offline, opening settings starts a temporary password-protected **PiHome Setup** hotspot. Scan the Wi-Fi code, accept the join prompt, stay connected even without internet, then tap **NEXT** on PiHome and scan the settings code. Under **SYSTEM**, enter the home SSID and password (open or WPA personal) and confirm the switch. PiHome hands credentials to NetworkManager. Rejoin the home Wi-Fi on the phone and scan the new code. If the join fails, check the display for the replacement setup code. The restart control confirms before rebooting the Pi.
 
-The simulator uses HTTP for testing and disables hotspot creation, network changes and restart. Use test data only. With no NetworkManager Wi-Fi address it falls back to loopback, which only works on the simulator host. Settings live in `$XDG_CONFIG_HOME/pihome` (normally `~/.config/pihome`) in separate `settings.json` and `simulator.json` files. Supplied integration tokens are stored in plain text in that owner-only file and are omitted from API responses.
+The simulator uses HTTP for testing and disables hotspot creation, network changes and restart. Use test data only. With no NetworkManager Wi-Fi address it falls back to loopback, which only works on the simulator host. Settings live in `$XDG_CONFIG_HOME/pihome` (normally `~/.config/pihome`) in separate `settings.json` and `simulator.json` files. A supplied HEY token is stored in plain text in that owner-only file and omitted from API responses.
 
 ### Software updates
 
@@ -66,7 +66,6 @@ Set the package version in [Cargo.toml](Cargo.toml), refresh [Cargo.lock](Cargo.
 ### Sources
 
 - **Weather** · Search for a city or postal code, pick a result, select 5, 15, 30 or 60 minutes and °C or °F, then save. Search and forecasts require internet access.
-- **X** · Supply one public handle and an X API bearer token with recent search access. This requests up to 20 recent posts. API usage may incur charges. Clear the handle to disconnect.
 - **HEY Email and HEY Calendar** · Toggle each independently. Enter a HEY access token under **HEY connection**, or install the [official HEY CLI](https://github.com/basecamp/hey-cli) and run `hey auth login` as the user running PiHome for a refreshable login. Manually supplied tokens need replacing when they expire. The display shows Imbox thread subjects and senders, and calendar events including recurring occurrences.
 - **RSS** · Add up to eight HTTPS RSS or Atom feed URLs, one per line. Entries need a title and a publication or update time.
 
@@ -78,7 +77,7 @@ Tap the timeline icon at the top right to open the drawer. Tap a source icon to 
 
 The drawer opens with the start of the current local hour centered. Drag the list or use a mouse wheel to browse the previous 24 hours and the next 24 hours. Changing filters or reopening the drawer returns to the current hour.
 
-X, RSS and email appear only in the history. Calendar events and hourly forecasts also appear ahead of time. Times use the Pi’s local time zone.
+RSS and email appear only in the history. Calendar events and hourly forecasts also appear ahead of time. Times use the Pi’s local time zone.
 
 ## Weather landscape
 

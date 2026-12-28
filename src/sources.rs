@@ -87,12 +87,11 @@ fn feed(raw: &[u8]) -> Result<Vec<Event>> {
         .collect())
 }
 
-fn rows(items: &Value, source: Source, handle: &str) -> Result<Vec<Event>> {
+fn rows(items: &Value, source: Source) -> Result<Vec<Event>> {
     let items = items.as_array().ok_or("Unexpected response")?;
     let mut events = Vec::new();
     for item in items {
         let (time, title, detail) = match source {
-            Source::X => ("created_at", &item["text"], Some(handle)),
             Source::Email => (
                 "created_at",
                 if item["name"].as_str().is_some_and(|s| !s.is_empty()) {
@@ -209,24 +208,12 @@ fn fetch(source: Source, c: &Config) -> Result<Reading> {
                 ..Default::default()
             });
         }
-        Source::Email => events = rows(&hey(c, None)?["postings"], source, "")?,
+        Source::Email => events = rows(&hey(c, None)?["postings"], source)?,
         Source::Calendar => {
             let today = Local::now().date_naive();
             for i in -1..=1 {
                 let date = (today + TimeDelta::days(i)).to_string();
-                events.extend(rows(&hey(c, Some(&date))?, source, "")?);
-            }
-        }
-        Source::X => {
-            let mut url = url::Url::parse("https://api.x.com/2/tweets/search/recent").unwrap();
-            url.query_pairs_mut()
-                .append_pair("query", &format!("from:{}", c.x))
-                .append_pair("tweet.fields", "created_at")
-                .append_pair("max_results", "20");
-            let data: Value = serde_json::from_slice(&get(url.as_str(), Some(&c.x_token))?)
-                .map_err(|_| "Invalid X response")?;
-            if data["meta"]["result_count"] != 0 {
-                events = rows(&data["data"], source, &format!("@{}", c.x))?;
+                events.extend(rows(&hey(c, Some(&date))?, source)?);
             }
         }
     }
@@ -252,7 +239,6 @@ impl Source {
     fn name(self) -> &'static str {
         match self {
             Self::Weather => "Weather",
-            Self::X => "X",
             Self::Rss => "RSS",
             Self::Email => "HEY Email",
             Self::Calendar => "HEY Calendar",
@@ -261,7 +247,6 @@ impl Source {
     fn enabled(self, c: &Config) -> bool {
         match self {
             Self::Weather => true,
-            Self::X => !c.x.is_empty(),
             Self::Rss => !c.rss.is_empty(),
             Self::Email => c.email,
             Self::Calendar => c.calendar,
@@ -438,12 +423,6 @@ mod tests {
         let t = "2026-12-27T15:00:00-05:00";
         for (source, item, title, detail) in [
             (
-                Source::X,
-                json!({"text":"Post","created_at":t}),
-                "Post",
-                "@author",
-            ),
-            (
                 Source::Email,
                 json!({"name":"Subject","creator":{"name":"Sender"},"summary":"Private preview","created_at":t}),
                 "Subject",
@@ -456,13 +435,13 @@ mod tests {
                 "Work",
             ),
         ] {
-            let events = rows(&json!([item]), source, "@author").unwrap();
+            let events = rows(&json!([item]), source).unwrap();
             assert_eq!(events[0].at, DateTime::parse_from_rfc3339(t).unwrap());
             assert_eq!(events[0].title, title);
             assert_eq!(events[0].detail, detail);
             assert_eq!(events[0].source, source);
         }
-        assert!(rows(&json!([{}]), Source::Email, "").is_err());
+        assert!(rows(&json!([{}]), Source::Email).is_err());
         assert_eq!(label("line\n two\0"), "line two");
     }
 }

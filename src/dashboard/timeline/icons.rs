@@ -11,17 +11,6 @@ impl Source {
         c.new_path();
         c.set_line_width(2.);
         match self {
-            Self::X => {
-                c.move_to(-10., -10.);
-                c.line_to(-4., -10.);
-                c.line_to(10., 10.);
-                c.line_to(4., 10.);
-                c.close_path();
-                c.move_to(-10., 10.);
-                c.line_to(-2., 1.);
-                c.move_to(2., -1.);
-                c.line_to(10., -10.);
-            }
             Self::Rss => {
                 c.arc(-8., 8., 3., 0., TAU);
                 c.fill()?;

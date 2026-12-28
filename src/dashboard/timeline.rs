@@ -9,7 +9,6 @@ use chrono::{DateTime, Local, TimeDelta, Timelike};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
-    X,
     Rss,
     Email,
     Weather,
@@ -17,13 +16,7 @@ pub enum Source {
 }
 
 impl Source {
-    pub const ALL: [Self; 5] = [
-        Self::X,
-        Self::Rss,
-        Self::Email,
-        Self::Weather,
-        Self::Calendar,
-    ];
+    pub const ALL: [Self; 4] = [Self::Rss, Self::Email, Self::Weather, Self::Calendar];
 }
 
 #[derive(Clone, Debug)]
@@ -243,7 +236,7 @@ mod tests {
         (-24i64..=24)
             .map(|h| Event {
                 at: now + TimeDelta::hours(h),
-                source: Source::ALL[h.rem_euclid(5) as usize],
+                source: Source::ALL[h.rem_euclid(Source::ALL.len() as i64) as usize],
                 title: String::new(),
                 detail: String::new(),
             })

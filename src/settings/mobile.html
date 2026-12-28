@@ -432,18 +432,6 @@
       <p id="privacy"></p>
       <details>
         <summary>
-          <span>X<output data-source="X"></output></span>
-        </summary>
-        <div class="group">
-          <label for="handle">Account</label
-          ><input id="handle" placeholder="@username" autocapitalize="none" maxlength="16" />
-          <label for="xToken">X API bearer token</label
-          ><input type="password" id="xToken" autocomplete="off" />
-          <p>Reads recent posts from one public account. Clear the handle to disconnect.</p>
-        </div>
-      </details>
-      <details>
-        <summary>
           <span>HEY Email<output data-source="HEY Email"></output></span>
         </summary>
         <div class="group">
@@ -611,11 +599,10 @@
     $("integrations").oninput = edited;
     $("automaticUpdates").onchange = edited;
     function tokens(c) {
-      $("xToken").placeholder = c.hasX ? "Saved · enter to replace" : "Bearer token";
       $("heyToken").placeholder = c.hasHey ? "Saved · enter to replace" : "Use PiHome login";
       $("forgetRow").hidden = !c.hasHey;
       $("forgetHey").checked = false;
-      $("xToken").value = $("heyToken").value = "";
+      $("heyToken").value = "";
     }
     async function status() {
       if (ended || document.hidden) return;
@@ -634,8 +621,6 @@
         const c = await api("save", {
           weather,
           automatic_updates: $("automaticUpdates").checked,
-          x: $("handle").value.trim().replace(/^@/, ""),
-          x_token: $("xToken").value.trim(),
           hey_token: $("heyToken").value.trim(),
           forgetHey: $("forgetHey").checked,
           email: $("email").checked,
@@ -721,7 +706,6 @@
       weather = c.weather;
       showWeather();
       tokens(c);
-      $("handle").value = c.x;
       $("email").checked = c.email;
       $("calendar").checked = c.calendar;
       $("rss").value = c.rss.join("\n");
@@ -732,7 +716,7 @@
       for (const el of all("#join input,#join button,#restart")) el.disabled = !c.device;
       updates(c);
       $("privacy").textContent = c.device
-        ? "Tokens are stored on this Pi."
+        ? "The HEY token is stored on this Pi."
         : "HTTP preview · Use test data only.";
       $("main").hidden = false;
       if (c.hotspot) tab("system");

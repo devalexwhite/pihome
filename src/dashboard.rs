@@ -260,14 +260,14 @@ mod tests {
         assert_eq!(d.launcher_bounds().0.top, 336);
         d.tap(768, 448);
         assert!(d.timer.is_none());
-        d.tap(368, 224);
+        d.tap(368, 280);
         assert_eq!(d.timeline.filter, Some(Source::Calendar));
-        d.tap(368, 280);
+        d.tap(368, 336);
         assert_eq!(d.timeline.filter, Some(Source::Weather));
-        d.tap(368, 280);
+        d.tap(368, 336);
         assert_eq!(d.timeline.filter, None);
         d.tap(368, 448);
-        assert_eq!(d.timeline.filter, Some(Source::X));
+        assert_eq!(d.timeline.filter, Some(Source::Rss));
         d.tap(368, 32);
         d.update(Duration::from_secs(3), None);
         assert!(!d.animating());

@@ -1,29 +1,62 @@
 name: PiHome release
 on:
   push:
-    tags: ['v*']
+    branches: ['**']
+
+# Serialize version selection through publication for closely spaced merges.
+concurrency:
+  group: pihome-release-${{ github.ref }}
+  queue: max
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.ref_name == github.event.repository.default_branch && !github.event.deleted
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     runs-on: ubuntu-24.04-arm
     container: rust:bookworm
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select release version
+        id: version
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          latest=$(git tag | sed -nE '/^v[0-9]+\.[0-9]+\.[0-9]+$/p' | sort -V | tail -1)
+          version=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Cargo.toml)
+          test -n "$version"
+          if [[ -n "$latest" ]]; then
+            if git merge-base --is-ancestor HEAD "$latest"; then
+              echo "Already included in $latest"
+              exit 0
+            fi
+            if [[ "$(printf '%s\n' "$latest" "v$version" | sort -V | tail -1)" == "$latest" ]]; then
+              version="${latest%.*}.$(( ${latest##*.} + 1 ))"
+              version=${version#v}
+            fi
+          fi
+          sed -i "0,/^version = /s/^version = .*/version = \"$version\"/" Cargo.toml
+          sed -i '/^name = "pihome"$/{n;s/^version = .*/version = "'"$version"'"/;}' Cargo.lock
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
       - name: Install native dependencies
+        if: steps.version.outputs.tag != ''
         run: |
           apt-get update
           apt-get install -y --no-install-recommends pkg-config libsdl2-dev libcairo2-dev libfreetype6-dev libssl-dev
       - name: Test and build for 64-bit Raspberry Pi OS
+        if: steps.version.outputs.tag != ''
         run: |
-          echo "$GITHUB_REF_NAME" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+'
           cargo test --locked
           cargo build --locked --release
-          test "v$(target/release/pihome --version)" = "$GITHUB_REF_NAME"
+          test "v$(target/release/pihome --version)" = "${{ steps.version.outputs.tag }}"
           cp target/release/pihome pihome-linux-aarch64
       - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.tag != ''
         with:
           name: pihome-linux-aarch64
           path: pihome-linux-aarch64
@@ -31,6 +64,7 @@ jobs:
 
   publish:
     needs: build
+    if: needs.build.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -40,5 +74,6 @@ jobs:
           name: pihome-linux-aarch64
       - name: Publish GitHub release
         env:
+          TAG: ${{ needs.build.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" pihome-linux-aarch64 --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: gh release create "$TAG" pihome-linux-aarch64 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes

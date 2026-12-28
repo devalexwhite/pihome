@@ -1,12 +1,36 @@
 mod icons;
 
+use super::dialog::Dialog;
 use super::{
     ui::{Edge, Fonts},
     HEIGHT,
 };
 use cairo::Context;
 use chrono::{DateTime, Local, TimeDelta};
-use std::time::Duration;
+use std::{
+    sync::mpsc::{self, Receiver, Sender},
+    time::Duration,
+};
+type Mail = Result<String, &'static str>;
+
+#[derive(Clone, Debug, Default)]
+pub struct Content {
+    pub body: String,
+    pub topic: Option<u64>,
+}
+
+pub(crate) fn label(s: &str) -> String {
+    let clean = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('\0', "");
+    if clean.chars().count() > 27 {
+        format!("{}…", clean.chars().take(26).collect::<String>())
+    } else {
+        clean
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
@@ -33,6 +57,7 @@ pub struct Event {
     pub source: Source,
     pub title: String,
     pub detail: String,
+    pub content: Content,
 }
 
 const ROW: i32 = 56;
@@ -156,6 +181,11 @@ pub struct Timeline {
     started: Duration,
     age: Duration,
     pub events: Vec<Event>,
+    pub dialog: Dialog,
+    last_update: Duration,
+    pressed: Option<(i32, i32, Event)>,
+    pub mail_request: Option<(u64, Sender<Mail>)>,
+    mail: Option<(Receiver<Mail>, Event)>,
 }
 impl Timeline {
     pub fn refresh(&mut self, now: Duration) {
@@ -184,6 +214,21 @@ impl Timeline {
     }
 
     pub fn update(&mut self, now: Duration) {
+        self.dialog.update(now.saturating_sub(self.last_update));
+        self.last_update = now;
+        if !self.dialog.modal() {
+            self.mail = None;
+        }
+        if let Some((rx, event)) = &self.mail {
+            if let Ok(result) = rx.try_recv() {
+                let body = result.unwrap_or_else(|_| {
+                    format!("{}\n\nCould not load the full message.", event.content.body)
+                });
+                self.dialog
+                    .set_text(&format!("Subject: {}\n{body}", event.title));
+                self.mail = None;
+            }
+        }
         self.age = now - self.started;
         if let Refresh::Finished { failed, show_at } = self.refresh {
             if self.age >= show_at + Duration::from_millis(if failed { 3500 } else { 1100 }) {
@@ -201,7 +246,7 @@ impl Timeline {
     }
 
     pub fn animating(&self) -> bool {
-        !matches!(self.refresh, Refresh::Idle)
+        self.dialog.animating() || !matches!(self.refresh, Refresh::Idle)
     }
 
     pub fn reset(&mut self) {
@@ -215,9 +260,84 @@ impl Timeline {
 
     pub fn scroll(&mut self, y: i32, delta: i32, now: DateTime<Local>) {
         if (61..HEIGHT as i32).contains(&y) {
+            self.pressed = None;
             let list = List::new(now, self.filter, &self.events);
             self.offset = list.clamp(self.offset.saturating_add(delta));
         }
+    }
+
+    pub fn press(&mut self, x: i32, y: i32, now: DateTime<Local>) {
+        self.pressed = None;
+        if !(TOP..BOTTOM).contains(&y) {
+            return;
+        }
+        let list = List::new(now, self.filter, &self.events);
+        let i = (y - list.first_y(self.offset) + ROW / 2).div_euclid(ROW);
+        if let Some(Row {
+            kind: Kind::Event(event),
+            ..
+        }) = list.rows.get(i as usize)
+        {
+            self.pressed = Some((x, y, (*event).clone()));
+        }
+    }
+
+    pub fn moving(&mut self, x: i32, y: i32) -> bool {
+        if let Some((sx, sy, _)) = self.pressed.as_ref() {
+            if sx.abs_diff(x) <= 8 && sy.abs_diff(y) <= 12 {
+                return false;
+            }
+            self.pressed = None;
+        }
+        true
+    }
+
+    // Return true to open the widget's daily reading dialog.
+    pub fn release(&mut self, x: i32, y: i32) -> bool {
+        let Some((sx, sy, event)) = self.pressed.take() else {
+            return false;
+        };
+        if sx.abs_diff(x) > 8 || sy.abs_diff(y) > 12 {
+            return false;
+        }
+        let (heading, body) = match event.source {
+            Source::VerseByDawn => return true,
+            Source::Email => {
+                let body = if let Some(topic) = event.content.topic {
+                    let (tx, rx) = mpsc::channel();
+                    self.mail_request = Some((topic, tx));
+                    self.mail = Some((rx, event.clone()));
+                    format!("From: {}\n\nLoading message…", event.detail)
+                } else {
+                    event.content.body.clone()
+                };
+                ("Email", format!("Subject: {}\n{body}", event.title))
+            }
+            Source::Calendar => (
+                "Calendar",
+                format!("{}\n{}", event.title, event.content.body),
+            ),
+            Source::Weather => ("Weather", format!("{}\n{}", event.title, event.detail)),
+            Source::Rss => (
+                "News",
+                format!(
+                    "{}\n{}\n\n{}",
+                    event.title, event.detail, event.content.body
+                ),
+            ),
+        };
+        self.dialog.title = heading.into();
+        self.dialog.subtitle = event
+            .at
+            .format(if event.source == Source::Calendar {
+                "%A, %B %-d, %Y"
+            } else {
+                "%A, %B %-d, %Y · %H:%M"
+            })
+            .to_string();
+        self.dialog.set_text(&body);
+        self.dialog.open(x, y);
+        false
     }
 
     pub fn draw(
@@ -315,6 +435,15 @@ impl Timeline {
                 }
                 Kind::Event(event) => event,
             };
+            if self
+                .pressed
+                .as_ref()
+                .is_some_and(|(_, py, _)| (center - ROW / 2..center + ROW / 2).contains(py))
+            {
+                c.set_source_rgb(0.93, 0.93, 0.93);
+                c.rectangle(x + 8., y - 24., 384., 48.);
+                c.fill()?;
+            }
             if i > 0 && center - ROW >= TOP && matches!(list.rows[i - 1].kind, Kind::Event(_)) {
                 c.set_source_rgb(0.75, 0.75, 0.75);
                 c.move_to(
@@ -332,10 +461,10 @@ impl Timeline {
             c.show_text(&row.at.format("%H:%M").to_string())?;
             event.source.draw_icon(c, x + 92., y, 1.)?;
             c.move_to(x + 120., y - 4.);
-            c.show_text(&event.title)?;
+            c.show_text(&label(&event.title))?;
             c.set_source_rgb(1. / 3., 1. / 3., 1. / 3.);
             c.move_to(x + 120., y + 16.);
-            c.show_text(&event.detail)?;
+            c.show_text(&label(&event.detail))?;
         }
         Ok(())
     }
@@ -352,6 +481,7 @@ mod tests {
                 source: Source::ALL[h.rem_euclid(Source::ALL.len() as i64) as usize],
                 title: String::new(),
                 detail: String::new(),
+                content: Content::default(),
             })
             .collect()
     }
@@ -419,12 +549,14 @@ mod tests {
                 source: Source::Email,
                 title: "Earlier this hour".into(),
                 detail: String::new(),
+                content: Content::default(),
             },
             Event {
                 at: now + TimeDelta::minutes(7),
                 source: Source::Calendar,
                 title: "Later this hour".into(),
                 detail: String::new(),
+                content: Content::default(),
             },
         ];
         let list = List::new(now, None, &events);
@@ -453,4 +585,38 @@ mod tests {
         timeline.toggle_filter(Source::Email);
         assert_eq!(timeline.offset, 0);
     }
+}
+
+#[test]
+fn tap_targets_visible_events_and_preserves_full_text() {
+    let now = Local::now();
+    let mut timeline = Timeline::default();
+    let title = "a".repeat(140);
+    timeline.events.push(Event {
+        at: now - TimeDelta::minutes(3),
+        source: Source::Rss,
+        title: title.clone(),
+        detail: "Feed".into(),
+        content: Content::default(),
+    });
+    timeline.press(500, CENTER, now);
+    timeline.release(500, CENTER);
+    assert!(!timeline.dialog.modal());
+    let y = CENTER - ROW;
+    timeline.press(500, y, now);
+    timeline.release(500, y - 30);
+    assert!(!timeline.dialog.modal());
+    timeline.press(500, y, now);
+    timeline.release(500, y);
+    assert!(timeline.dialog.modal());
+    assert_eq!(
+        timeline
+            .dialog
+            .modal_lines
+            .iter()
+            .take(3)
+            .map(|(_, line)| line.as_str())
+            .collect::<String>(),
+        title
+    );
 }

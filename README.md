@@ -95,7 +95,9 @@ Tap the timeline icon at the top right to open the drawer. Tap a source icon to 
 
 The drawer opens with the start of the current local hour centered. Drag the list or use a mouse wheel to browse the previous 24 hours and the next 24 hours. Changing filters or reopening the drawer returns to the current hour.
 
-RSS and email appear only in the history. Calendar events and hourly forecasts also appear ahead of time. Times use the Pi’s local time zone.
+RSS and email appear only in the history. Calendar events and changes in forecast conditions also appear ahead of time. Verse by Dawn shows the daily verse at 6 AM and reading plans at 6 PM. Times use the Pi’s local time zone.
+
+Tap an event to open its details. Drag or scroll to read longer entries, then tap the X or outside the dialog to return. Email opens the latest message in the thread, with recipients as provided by HEY. Verse and reading plan entries open the same dialog as the dashboard widget.
 
 ## Weather landscape
 

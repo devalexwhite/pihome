@@ -1,5 +1,6 @@
 pub mod chess;
 mod clock;
+mod dialog;
 mod drawer;
 mod launcher;
 pub mod settings;
@@ -239,12 +240,16 @@ impl Dashboard {
     pub fn tap(&mut self, x: i32, y: i32) {
         self.pointer = Some((x, y, y));
         self.drag = None;
+        if self.timeline.dialog.modal() {
+            self.timeline.dialog.tap_modal(x, y);
+            return;
+        }
         if self.t3.modal() {
             self.t3.tap_modal(x, y);
             return;
         }
         if self.verse.modal() {
-            self.verse.tap_modal(x, y);
+            self.verse.dialog.tap_modal(x, y);
             return;
         }
         let (bar, reveal) = self.launcher_bounds();
@@ -278,6 +283,10 @@ impl Dashboard {
         }
         if self.settings_open() && x >= left + 64 {
             self.settings.tap(x - left - 64, y);
+            return;
+        }
+        if self.drawer.open && !self.show_settings && x >= left + 64 {
+            self.timeline.press(x, y, Local::now());
             return;
         }
         if x >= left {
@@ -408,6 +417,9 @@ impl Dashboard {
         if self.chess.drag(x - bounds.0, y - bounds.1) {
             return;
         }
+        if !self.timeline.moving(x, y) {
+            return;
+        }
         if let Some((sx, sy, last_y)) = &mut self.pointer {
             let delta = *last_y - y;
             *last_y = y;
@@ -420,6 +432,9 @@ impl Dashboard {
 
     pub fn release(&mut self, x: i32, y: i32) {
         self.pointer = None;
+        if self.timeline.release(x, y) {
+            self.verse.dialog.open(x, y);
+        }
         let chess = self.chess_bounds();
         self.chess.release(x - chess.0, y - chess.1);
         let t3_bounds = self.t3_bounds();
@@ -487,12 +502,16 @@ impl Dashboard {
         self.show_settings && self.drawer.open
     }
     pub fn scroll(&mut self, x: i32, y: i32, delta: i32, now: DateTime<Local>) {
+        if self.timeline.dialog.modal() {
+            self.timeline.dialog.scroll(delta);
+            return;
+        }
         if self.t3.modal() {
             self.t3.scroll(delta);
             return;
         }
         if self.verse.modal() {
-            self.verse.scroll(delta);
+            self.verse.dialog.scroll(delta);
             return;
         }
         let (bar, reveal) = self.launcher_bounds();
@@ -612,7 +631,8 @@ impl Dashboard {
             }
         }
         self.t3.draw_modal(&c, &self.fonts)?;
-        self.verse.draw_modal(&c, &self.fonts)?;
+        self.verse.dialog.draw_modal(&c, &self.fonts)?;
+        self.timeline.dialog.draw_modal(&c, &self.fonts)?;
         Ok(frame)
     }
 }

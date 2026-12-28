@@ -61,7 +61,9 @@ PiHome checks stable releases from the public `devalexwhite/pihome` repository. 
 
 ### Publishing a release
 
-Set the package version in [Cargo.toml](Cargo.toml), refresh [Cargo.lock](Cargo.lock) with `cargo check`, and commit both. Push a matching stable tag, for example `git tag v0.1.1` followed by `git push origin v0.1.1` for version 0.1.1. The [release workflow](.github/workflows/release.yml) tests and builds on ARM64 using Debian Bookworm, verifies the version, and publishes `pihome-linux-aarch64` with generated notes. Protect release tags and restrict who can push them because devices trust this repository’s releases.
+The [release workflow](.github/workflows/release.yml) runs after each merge or direct push to GitHub’s default branch. It tests and builds on ARM64 using Debian Bookworm, verifies the binary version, and publishes `pihome-linux-aarch64` with generated notes and a tag pointing to the pushed commit.
+
+The workflow increments the latest stable tag’s patch number in the build checkout only. To choose a higher version, set it in [Cargo.toml](Cargo.toml), refresh [Cargo.lock](Cargo.lock) with `cargo check`, and commit both. No manual tag is needed. Protect the default branch and release tags because devices trust this repository’s releases.
 
 ### Sources
 

@@ -6,6 +6,7 @@ use super::{
 };
 use cairo::Context;
 use chrono::{DateTime, Local, TimeDelta, Timelike};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
@@ -116,12 +117,84 @@ fn day_label(at: DateTime<Local>, now: DateTime<Local>) -> &'static str {
 }
 
 #[derive(Default)]
+enum Refresh {
+    #[default]
+    Idle,
+    Requested,
+    Waiting,
+    Finished {
+        failed: bool,
+        show_at: Duration,
+    },
+}
+
+// A short wind-up, a snap forward and two smaller rebounds, in 30 ms beats.
+fn spring(seconds: f64) -> f64 {
+    const POSES: [f64; 11] = [0., -3., -5., 4., 13., 10., 3., -3., -2., 1., 0.];
+    let beat = seconds.max(0.) / 0.03;
+    let i = beat as usize;
+    if i + 1 >= POSES.len() {
+        return 0.;
+    }
+    (POSES[i] + (POSES[i + 1] - POSES[i]) * beat.fract()).round()
+}
+
+#[derive(Default)]
 pub struct Timeline {
     pub filter: Option<Source>,
     offset: i32,
+    refresh: Refresh,
+    started: Duration,
+    age: Duration,
     pub events: Vec<Event>,
 }
 impl Timeline {
+    pub fn refresh(&mut self, now: Duration) {
+        if self.refresh_seconds().is_none() {
+            self.refresh = Refresh::Requested;
+            self.started = now;
+            self.age = Duration::ZERO;
+        }
+    }
+
+    pub fn take_request(&mut self) -> bool {
+        if matches!(self.refresh, Refresh::Requested) {
+            self.refresh = Refresh::Waiting;
+            return true;
+        }
+        false
+    }
+
+    pub fn finish_refresh(&mut self, now: Duration, failed: bool) {
+        if matches!(self.refresh, Refresh::Waiting) {
+            self.refresh = Refresh::Finished {
+                failed,
+                show_at: (now - self.started).max(Duration::from_millis(720)),
+            };
+        }
+    }
+
+    pub fn update(&mut self, now: Duration) {
+        self.age = now - self.started;
+        if let Refresh::Finished { failed, show_at } = self.refresh {
+            if self.age >= show_at + Duration::from_millis(if failed { 3500 } else { 1100 }) {
+                self.refresh = Refresh::Idle;
+            }
+        }
+    }
+
+    pub fn refresh_seconds(&self) -> Option<f64> {
+        match self.refresh {
+            Refresh::Idle => None,
+            Refresh::Finished { show_at, .. } if self.age >= show_at => None,
+            _ => Some(self.age.as_secs_f64()),
+        }
+    }
+
+    pub fn animating(&self) -> bool {
+        !matches!(self.refresh, Refresh::Idle)
+    }
+
     pub fn reset(&mut self) {
         self.filter = None;
         self.offset = 0;
@@ -164,6 +237,27 @@ impl Timeline {
 
         c.set_font_face(&fonts.secondary);
         c.set_font_size(16.);
+        let motion = if let Some(seconds) = self.refresh_seconds() {
+            c.move_to(header + 244., 38.);
+            c.show_text("Refreshing")?;
+            for i in 0..3 {
+                let hop = spring(seconds % 0.72 - i as f64 * 0.09);
+                c.rectangle(header + 350. + i as f64 * 12., 33. - hop, 6., 6.);
+            }
+            c.fill()?;
+            seconds
+        } else if let Refresh::Finished { failed, show_at } = self.refresh {
+            let status = if failed {
+                "Some sources failed"
+            } else {
+                "Updated"
+            };
+            c.move_to(header + 384. - c.text_extents(status)?.x_advance(), 38.);
+            c.show_text(status)?;
+            (self.age - show_at).as_secs_f64()
+        } else {
+            -1.
+        };
         let (left, _, right, _) = c.clip_extents()?;
         c.rectangle(left, TOP.into(), right - left, (BOTTOM - TOP).into());
         c.clip();
@@ -172,12 +266,16 @@ impl Timeline {
             c.move_to((edge.at(328) + 16).into(), 328.);
             c.show_text("No events in this window")?;
         }
+        let row_shift = |center: i32| {
+            let delay = (center - TOP) as f64 / ROW as f64 * 0.045;
+            spring(motion - delay)
+        };
         for (i, row) in list.rows.iter().enumerate() {
             let center = first_y + i as i32 * ROW;
             if center + ROW / 2 <= TOP || center - ROW / 2 >= BOTTOM {
                 continue;
             }
-            let x = edge.at(center) as f64;
+            let x = edge.at(center) as f64 + row_shift(center);
             let y = center as f64;
             c.set_source_rgb(0., 0., 0.);
             let event = match row.kind {
@@ -210,8 +308,14 @@ impl Timeline {
             };
             if i > 0 && center - ROW >= TOP && matches!(list.rows[i - 1].kind, Kind::Event(_)) {
                 c.set_source_rgb(0.75, 0.75, 0.75);
-                c.move_to(edge.at(center - 40) as f64 + 92.5, y - 40.);
-                c.line_to(edge.at(center - 16) as f64 + 92.5, y - 16.);
+                c.move_to(
+                    edge.at(center - 40) as f64 + 92.5 + row_shift(center - ROW),
+                    y - 40.,
+                );
+                c.line_to(
+                    edge.at(center - 16) as f64 + 92.5 + row_shift(center),
+                    y - 16.,
+                );
                 c.stroke()?;
             }
             c.set_source_rgb(0., 0., 0.);

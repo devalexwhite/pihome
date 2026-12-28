@@ -6,6 +6,7 @@ use super::{
 use cairo::Context;
 
 const TOGGLE: Rect = Rect(8, 8, 48, 48);
+const REFRESH: Rect = Rect(8, 64, 48, 48);
 const TIMER: Rect = Rect(8, 360, 48, 56);
 const SETTINGS: Rect = Rect(8, 424, 48, 48);
 
@@ -13,6 +14,7 @@ pub enum Action {
     TomatoTimer,
     Settings,
     ToggleTimeline,
+    Refresh,
     Filter(Source),
 }
 
@@ -43,6 +45,9 @@ pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64, settings: bool) -> Option<Ac
     if settings {
         return None;
     }
+    if slot(edge, REFRESH).local(x, y).is_some() {
+        return Some(Action::Refresh);
+    }
     filters(edge).find_map(|(source, slot)| slot.local(x, y).map(|_| Action::Filter(source)))
 }
 
@@ -52,6 +57,7 @@ pub fn draw(
     indicator: f64,
     reveal: f64,
     settings: bool,
+    refreshing: Option<f64>,
 ) -> Result<(), cairo::Error> {
     // Repeat a two-pixel checker, leaving alternate pixels transparent.
     let tile = cairo::ImageSurface::create(cairo::Format::ARgb32, 2, 2)?;
@@ -91,6 +97,9 @@ pub fn draw(
             c.line_to(12., 36.);
             c.stroke()
         })?;
+        if !settings {
+            slot(edge, REFRESH).draw(c, || refresh_icon(c, refreshing))?;
+        }
         for (source, slot) in filters(edge).filter(|_| !settings) {
             slot.draw(c, || {
                 c.set_source_rgb(0., 0., 0.);
@@ -129,6 +138,28 @@ fn active_bar(c: &Context, Rect(x, y, w, h): Rect, opacity: f64) -> Result<(), c
     c.set_source_rgba(1. / 3., 1. / 3., 1. / 3., opacity);
     c.rectangle((x + w).into(), (y + (h - 36) / 2).into(), 4., 36.);
     c.fill()
+}
+
+fn refresh_icon(c: &Context, refreshing: Option<f64>) -> Result<(), cairo::Error> {
+    use std::f64::consts::{PI, TAU};
+    c.set_source_rgb(0., 0., 0.);
+    if refreshing.is_some() {
+        c.paint()?;
+        c.set_source_rgb(1., 1., 1.);
+    }
+    c.translate(24., 24.);
+    c.rotate(refreshing.unwrap_or_default() * TAU);
+    c.set_line_width(4.);
+    for _ in 0..2 {
+        c.arc(0., 0., 14., PI + 0.25, TAU - 0.55);
+        c.stroke()?;
+        c.move_to(4., -6.);
+        c.line_to(14., -6.);
+        c.line_to(14., -16.);
+        c.stroke()?;
+        c.rotate(PI);
+    }
+    Ok(())
 }
 
 fn timeline_icon(c: &Context) -> Result<(), cairo::Error> {

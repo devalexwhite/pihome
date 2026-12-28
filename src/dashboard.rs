@@ -95,6 +95,7 @@ impl Dashboard {
     pub fn update(&mut self, elapsed: std::time::Duration, weather: Option<landscape::Conditions>) {
         self.slide.advance(elapsed.saturating_sub(self.elapsed));
         self.elapsed = elapsed;
+        self.timeline.update(elapsed);
         if !self.slide.opening && self.slide.position.is_zero() {
             self.timer = None;
         }
@@ -113,6 +114,7 @@ impl Dashboard {
             Duration::ZERO
         };
         self.drawer.animating(self.elapsed)
+            || (self.drawer.open && !self.show_settings && self.timeline.animating())
             || self.slide.position != target
             || self
                 .timer
@@ -145,6 +147,7 @@ impl Dashboard {
                     }
                     self.drawer.toggle(self.elapsed)
                 }
+                Some(Action::Refresh) => self.timeline.refresh(self.elapsed),
                 Some(Action::Filter(source)) => self.timeline.toggle_filter(source),
                 Some(Action::TomatoTimer) => {
                     self.slide.opening = !self.slide.opening;
@@ -204,7 +207,14 @@ impl Dashboard {
             })?;
         }
         bar.draw(&c, 64, |edge| {
-            launcher::draw(&c, edge, self.slide.progress(), reveal, self.show_settings)
+            launcher::draw(
+                &c,
+                edge,
+                self.slide.progress(),
+                reveal,
+                self.show_settings,
+                self.timeline.refresh_seconds(),
+            )
         })?;
         if reveal > 0. {
             let border = bar.shifted(64);
@@ -233,6 +243,8 @@ mod tests {
         assert!(d.settings_open() && d.timer.is_none());
         d.update(SLIDE, None);
         assert_eq!(d.launcher_bounds().0.top, 336);
+        d.tap(368, 88);
+        assert!(!d.timeline.take_request());
         d.tap(368, 224);
         assert_eq!(d.timeline.filter, None);
         d.tap(368, 32);

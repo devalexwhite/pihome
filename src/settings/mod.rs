@@ -2,7 +2,7 @@ mod automatic;
 mod network;
 mod server;
 mod update;
-use crate::dashboard::{timeline::Source, widgets::Layout, Dashboard, HEIGHT, WIDTH};
+use crate::dashboard::{chess, timeline::Source, widgets::Layout, Dashboard, HEIGHT, WIDTH};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -52,6 +52,7 @@ pub struct T3Endpoint {
 pub struct Config {
     pub automatic_updates: bool,
     pub weather: Weather,
+    pub chess: chess::Preferences,
     pub rss: Vec<String>,
     pub email: bool,
     pub calendar: bool,
@@ -66,6 +67,7 @@ impl Default for Config {
         Self {
             automatic_updates: true,
             weather: Weather::default(),
+            chess: Default::default(),
             rss: Vec::new(),
             email: false,
             calendar: false,
@@ -155,22 +157,7 @@ impl Config {
 
     fn save(&self, path: &Path) -> io::Result<()> {
         self.validate().map_err(io::Error::other)?;
-        fs::create_dir_all(path.parent().unwrap())?;
-        let temp = path.with_extension(format!("{}.tmp", network::secret()));
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&temp)?;
-        let result = (|| {
-            file.write_all(&serde_json::to_vec_pretty(self)?)?;
-            file.sync_all()?;
-            fs::rename(&temp, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result
+        save_json(self, path)
     }
 
     pub fn changed(&self, old: &Self, source: Source) -> bool {
@@ -181,6 +168,25 @@ impl Config {
             Source::Rss => self.rss != old.rss,
         }
     }
+}
+
+fn save_json(data: &impl Serialize, path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path.parent().unwrap())?;
+    let temp = path.with_extension(format!("{}.tmp", network::secret()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = (|| {
+        file.write_all(&serde_json::to_vec_pretty(data)?)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 pub type Status = Arc<Mutex<std::collections::BTreeMap<&'static str, String>>>;
@@ -246,27 +252,49 @@ impl Host {
         &self.config.t3_endpoints
     }
 
-    pub fn apply_layout(&self, d: &mut Dashboard) {
+    fn game_path(&self) -> PathBuf {
+        self.path.with_extension("chess.json")
+    }
+
+    pub fn restore_dashboard(&self, d: &mut Dashboard) {
+        match fs::read(self.game_path()) {
+            Ok(bytes) => {
+                if !serde_json::from_slice(&bytes).is_ok_and(|saved| d.chess.restore(saved)) {
+                    eprintln!("Ignoring invalid chess save");
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => eprintln!("Chess load failed: {e}"),
+        }
+        d.chess.configure(self.config.chess);
         d.set_layout(self.config.widgets.clone());
     }
 
-    pub fn save_layout(&mut self, d: &mut Dashboard) {
+    pub fn save_dashboard(&mut self, d: &mut Dashboard) {
+        if let Some(game) = d.chess.take_save() {
+            let result = save_json(game, &self.game_path());
+            d.chess.save_error = result.is_err();
+            if let Err(error) = result {
+                eprintln!("Chess save failed: {error}");
+            }
+        }
         if let Some(widgets) = d.take_layout_change() {
             self.config.widgets = widgets;
             if let Err(error) = self.config.save(&self.path) {
-                eprintln!("Widget layout save failed: {error}");
+                eprintln!("Dashboard settings save failed: {error}");
             }
         }
     }
 
     pub fn update(&mut self, d: &mut Dashboard, elapsed: std::time::Duration) {
-        self.save_layout(d);
+        self.save_dashboard(d);
         for mut next in self.changes.try_iter() {
             let layout_changed = next.widgets != self.config.widgets;
             next.widgets = self.config.widgets.clone();
             if layout_changed {
                 let _ = next.save(&self.path);
             }
+            d.chess.configure(next.chess);
             self.sources.change(&self.config, &next, d);
             self.config = next;
         }

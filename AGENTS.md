@@ -4,6 +4,17 @@
 
 Read [design.md](design.md) before creating or changing dashboard UI. Follow its visual defaults and keep each module’s layout, interactions and update rules isolated in its own component.
 
+## Game design
+
+Use the [Chess module](src/dashboard/chess/mod.rs) as the reference for every game.
+
+- Open in a compact widget below the clock, aligned with its left edge by default.
+- Give each game a unique animated character that reacts to play. Tapping the character opens a context menu with **Maximize** and **Restart**. Maximize centers the game above other widgets. Show **Restore** in place of **Maximize** while enlarged. Tapping outside closes the menu.
+- Use a semi-transparent dithered background so the landscape shows through and gameplay stays legible.
+- Animate every interaction with the dashboard’s brief, eased motion, including presses, drags, moves and menu transitions.
+- Put game settings in a dedicated screen in the phone settings app. Keep configuration off the dashboard.
+- Save game progress locally after each move or meaningful change. Resume where the player left off after hiding the widget or restarting PiHome.
+
 ## Running the simulator
 
 When asked to run, show or open the simulator, default to T3's interactive browser panel unless the user requests the native window.

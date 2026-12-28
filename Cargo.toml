@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 cairo-rs = { version = "0.20", features = ["png", "freetype"], default-features = false }
+chess-rs-uci = "0.5.1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 feed-rs = "2"
 getrandom = "0.3"
@@ -20,3 +21,7 @@ sunrise = "3.0.0"
 tempfile = "3"
 tiny_http = { version = "0.12", features = ["ssl-openssl"] }
 url = "2"
+
+# Keep the local opponent responsive in simulator builds.
+[profile.dev.package.chess-rs-uci]
+opt-level = 3

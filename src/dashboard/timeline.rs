@@ -5,7 +5,7 @@ use super::{
     HEIGHT,
 };
 use cairo::Context;
-use chrono::{DateTime, Local, TimeDelta, Timelike};
+use chrono::{DateTime, Local, TimeDelta};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,7 +34,7 @@ const TOP: i32 = CENTER - 3 * ROW - ROW / 2;
 const BOTTOM: i32 = CENTER + 3 * ROW + ROW / 2;
 
 enum Kind<'a> {
-    Hour,
+    Now,
     Day,
     Event(&'a Event),
 }
@@ -46,20 +46,16 @@ struct Row<'a> {
 
 struct List<'a> {
     rows: Vec<Row<'a>>,
-    hour: i32,
+    now: i32,
 }
 
 impl<'a> List<'a> {
     fn new(now: DateTime<Local>, filter: Option<Source>, events: &'a [Event]) -> Self {
         let start = now - TimeDelta::days(1);
         let end = now + TimeDelta::days(1);
-        let hour = now
-            - TimeDelta::minutes(now.minute() as i64)
-            - TimeDelta::seconds(now.second() as i64)
-            - TimeDelta::nanoseconds(now.nanosecond() as i64);
         let mut items = vec![Row {
-            at: hour,
-            kind: Kind::Hour,
+            at: now,
+            kind: Kind::Now,
         }];
         for event in events {
             let at = event.at;
@@ -78,7 +74,7 @@ impl<'a> List<'a> {
         items.sort_by_key(|item| item.at);
         let mut rows = Vec::new();
         let mut previous = None;
-        let mut hour = 0;
+        let mut now_index = 0;
         for item in items {
             if previous.is_some_and(|day| day != item.at.date_naive()) {
                 rows.push(Row {
@@ -87,23 +83,26 @@ impl<'a> List<'a> {
                 });
             }
             previous = Some(item.at.date_naive());
-            if matches!(item.kind, Kind::Hour) {
-                hour = rows.len() as i32;
+            if matches!(item.kind, Kind::Now) {
+                now_index = rows.len() as i32;
             }
             rows.push(item);
         }
-        Self { rows, hour }
+        Self {
+            rows,
+            now: now_index,
+        }
     }
 
     fn clamp(&self, offset: i32) -> i32 {
-        // Keep the hour centered even when a filter has few results.
-        let before = self.hour * ROW;
-        let after = (self.rows.len() as i32 - self.hour - 1) * ROW;
+        // Keep the current time centered even when a filter has few results.
+        let before = self.now * ROW;
+        let after = (self.rows.len() as i32 - self.now - 1) * ROW;
         offset.clamp((3 * ROW - before).min(0), (after - 3 * ROW).max(0))
     }
 
     fn first_y(&self, offset: i32) -> i32 {
-        CENTER - self.hour * ROW - self.clamp(offset)
+        CENTER - self.now * ROW - self.clamp(offset)
     }
 }
 
@@ -279,7 +278,7 @@ impl Timeline {
             let y = center as f64;
             c.set_source_rgb(0., 0., 0.);
             let event = match row.kind {
-                Kind::Hour => {
+                Kind::Now => {
                     c.rectangle(x + 16., y - 14., 64., 28.);
                     c.rectangle(x + 80., y, 24., 1.);
                     c.rectangle(x + 164., y, 220., 1.);
@@ -366,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn hour_anchor_and_rolling_day_limits() {
+    fn now_anchor_and_rolling_day_limits() {
         let now = "2026-12-27T13:48:00"
             .parse::<chrono::NaiveDateTime>()
             .unwrap()
@@ -374,8 +373,8 @@ mod tests {
             .unwrap();
         let events = fixture(now);
         let list = List::new(now, None, &events);
-        assert_eq!(list.rows[list.hour as usize].at.hour(), 13);
-        assert_eq!(list.first_y(0) + list.hour * ROW, CENTER);
+        assert_eq!(list.rows[list.now as usize].at, now);
+        assert_eq!(list.first_y(0) + list.now * ROW, CENTER);
         assert_eq!(list.first_y(i32::MIN), CENTER - 3 * ROW);
         assert_eq!(
             list.first_y(i32::MAX) + (list.rows.len() as i32 - 1) * ROW,
@@ -389,6 +388,34 @@ mod tests {
                 assert!(row.at <= now || matches!(e.source, Source::Weather | Source::Calendar));
             }
         }
+    }
+
+    #[test]
+    fn exact_time_splits_events_within_the_same_hour() {
+        let now = "2026-12-27T13:48:00"
+            .parse::<chrono::NaiveDateTime>()
+            .unwrap()
+            .and_local_timezone(Local)
+            .unwrap();
+        let events = vec![
+            Event {
+                at: now - TimeDelta::minutes(20),
+                source: Source::Email,
+                title: "Earlier this hour".into(),
+                detail: String::new(),
+            },
+            Event {
+                at: now + TimeDelta::minutes(7),
+                source: Source::Calendar,
+                title: "Later this hour".into(),
+                detail: String::new(),
+            },
+        ];
+        let list = List::new(now, None, &events);
+        assert_eq!(list.now, 1);
+        assert_eq!(list.rows[0].at, now - TimeDelta::minutes(20));
+        assert_eq!(list.rows[1].at, now);
+        assert_eq!(list.rows[2].at, now + TimeDelta::minutes(7));
     }
 
     #[test]

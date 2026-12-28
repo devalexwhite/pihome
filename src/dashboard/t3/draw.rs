@@ -165,89 +165,97 @@ pub(super) fn lines(chat: &Chat) -> Vec<(String, String)> {
     lines
 }
 impl Module {
+    #[cfg(test)]
     pub fn draw_panel(&self, c: &Context, f: &Fonts, dark: bool) -> Result {
+        self.draw_panel_at(c, f, dark, self.panel())
+    }
+    pub fn draw_panel_at(&self, c: &Context, f: &Fonts, dark: bool, bounds: Rect) -> Result {
         if self.slide.is_zero() {
             return Ok(());
         }
-        let bounds = self.panel();
         if self.list_max() > 0 {
             let h = (bounds.3 * bounds.3 / self.content_height()).max(16);
             let y = bounds.1 + (bounds.3 - h) * self.list_offset / self.list_max();
-            fill(c, Rect(726, y, 3, h), if dark { 0.86 } else { 0.33 })?;
+            fill(
+                c,
+                Rect(bounds.0 + bounds.2 + 6, y, 3, h),
+                if dark { 0.86 } else { 0.33 },
+            )?;
         }
-        bounds.draw(c, || {
-            mono(c, f);
-            // A narrow contrasting contour keeps the pond visible between letters.
-            let label = |right: i32, y: i32, s: &str, secondary: bool| {
-                let ink = match (dark, secondary) {
-                    (true, true) => 0.93,
-                    (true, false) => 1.,
-                    (false, true) => 0.12,
-                    (false, false) => 0.,
-                };
-                let edge = if dark { 0. } else { 1. };
-                let extents = c.text_extents(s)?;
-                c.move_to(
-                    right as f64 - extents.x_bearing() - extents.width(),
-                    y.into(),
-                );
-                c.text_path(s);
-                c.set_line_join(cairo::LineJoin::Round);
-                c.set_line_width(2.5);
-                c.set_source_rgba(edge, edge, edge, 0.84);
-                c.stroke_preserve()?;
-                c.set_source_rgb(ink, ink, ink);
-                c.fill()
+        bounds.draw(c, || self.draw_panel_local(c, f, dark, bounds.2))
+    }
+    pub fn draw_panel_local(&self, c: &Context, f: &Fonts, dark: bool, width: i32) -> Result {
+        mono(c, f);
+        // A narrow contrasting contour keeps the pond visible between letters.
+        let label = |right: i32, y: i32, s: &str, secondary: bool| {
+            let ink = match (dark, secondary) {
+                (true, true) => 0.93,
+                (true, false) => 1.,
+                (false, true) => 0.12,
+                (false, false) => 0.,
             };
-            if let Some(rows) = &self.sessions {
-                let mut widest = 0.;
-                for s in rows {
-                    for line in [short(&s.title, 31), metadata(s)] {
-                        widest = f64::max(widest, c.text_extents(&line)?.x_advance());
-                    }
-                }
-                let x = (bounds.2 - 60 - widest as i32).max(0);
-                let top = (self.list_offset / ROW) as usize;
-                for (i, s) in rows.iter().enumerate().skip(top).take(5) {
-                    let y = i as i32 * ROW - self.list_offset;
-                    if i > 0 {
-                        fill(
-                            c,
-                            Rect(x + 56, y - GAP / 2, bounds.2 - x - 56, 1),
-                            if dark { 0.86 } else { 0.75 },
-                        )?;
-                    }
-                    if self
-                        .pressed
-                        .as_ref()
-                        .is_some_and(|(pressed, _, _)| pressed == s)
-                    {
-                        fill(c, Rect(x - 4, y, 4, 48), if dark { 1. } else { 0. })?;
-                    }
-                    Rect(x, y, 48, 48).draw(c, || {
-                        c.translate(0., 2.);
-                        robot(c, Some(s.state))
-                    })?;
-                    label(bounds.2 - 1, y + 19, &short(&s.title, 31), false)?;
-                    label(bounds.2 - 1, y + 41, &metadata(s), true)?;
+            let edge = if dark { 0. } else { 1. };
+            let extents = c.text_extents(s)?;
+            c.move_to(
+                right as f64 - extents.x_bearing() - extents.width(),
+                y.into(),
+            );
+            c.text_path(s);
+            c.set_line_join(cairo::LineJoin::Round);
+            c.set_line_width(2.5);
+            c.set_source_rgba(edge, edge, edge, 0.84);
+            c.stroke_preserve()?;
+            c.set_source_rgb(ink, ink, ink);
+            c.fill()
+        };
+        if let Some(rows) = &self.sessions {
+            let mut widest = 0.;
+            for s in rows {
+                for line in [short(&s.title, 31), metadata(s)] {
+                    widest = f64::max(widest, c.text_extents(&line)?.x_advance());
                 }
             }
-            if self.count() == 0 {
-                label(
-                    bounds.2 - 1,
-                    32,
-                    if self.list_failed {
-                        "T3 unavailable · TAP TO RETRY"
-                    } else if self.sessions.is_none() {
-                        "Checking T3…"
-                    } else {
-                        "No active sessions"
-                    },
-                    false,
-                )?;
+            let x = (width - 60 - widest as i32).max(0);
+            let top = (self.list_offset / ROW) as usize;
+            for (i, s) in rows.iter().enumerate().skip(top).take(5) {
+                let y = i as i32 * ROW - self.list_offset;
+                if i > 0 {
+                    fill(
+                        c,
+                        Rect(x + 56, y - GAP / 2, width - x - 56, 1),
+                        if dark { 0.86 } else { 0.75 },
+                    )?;
+                }
+                if self
+                    .pressed
+                    .as_ref()
+                    .is_some_and(|(pressed, _, _)| pressed == s)
+                {
+                    fill(c, Rect(x - 4, y, 4, 48), if dark { 1. } else { 0. })?;
+                }
+                Rect(x, y, 48, 48).draw(c, || {
+                    c.translate(0., 2.);
+                    robot(c, Some(s.state))
+                })?;
+                label(width - 1, y + 19, &short(&s.title, 31), false)?;
+                label(width - 1, y + 41, &metadata(s), true)?;
             }
-            Ok(())
-        })
+        }
+        if self.count() == 0 {
+            label(
+                width - 1,
+                32,
+                if self.list_failed {
+                    "T3 unavailable · TAP TO RETRY"
+                } else if self.sessions.is_none() {
+                    "Checking T3…"
+                } else {
+                    "No active sessions"
+                },
+                false,
+            )?;
+        }
+        Ok(())
     }
     pub fn draw_modal(&self, c: &Context, f: &Fonts) -> Result {
         if !self.modal() {
@@ -261,8 +269,13 @@ impl Module {
         c.set_source_rgba(1., 1., 1., 0.68 * t);
         c.paint()?;
         c.save()?;
+        let ox = if self.origin_x == 0 {
+            536.
+        } else {
+            self.origin_x as f64
+        };
         c.translate(
-            536. + (400. - 536.) * width,
+            ox + (400. - ox) * width,
             self.origin as f64 + (240. - self.origin as f64) * height,
         );
         c.scale(0.5 + width * 0.5, 0.12 + height * 0.88);

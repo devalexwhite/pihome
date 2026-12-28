@@ -16,6 +16,7 @@ use std::{env, error::Error, fs::File};
 #[derive(Clone, Copy)]
 enum Input {
     Tap(i32, i32),
+    Move(i32, i32),
     Release(i32, i32),
     Scroll(i32, i32, i32),
 }
@@ -65,22 +66,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let start = std::time::Instant::now();
     let mut host = settings::Host::start(args == ["--preview"])?;
+    host.apply_layout(&mut dashboard);
     let mut t3 = t3::Host::new(host.t3_endpoints().to_vec());
     let mut render = |input: Option<Input>| {
         host.update(&mut dashboard, start.elapsed());
         let now = Local::now();
         match input {
-            Some(Input::Release(x, y)) => dashboard.t3.release(x, y),
+            Some(Input::Release(x, y)) => dashboard.release(x, y),
             Some(Input::Tap(x, y)) => dashboard.tap(x, y),
+            Some(Input::Move(x, y)) => dashboard.pointer_move(x, y, now),
             Some(Input::Scroll(x, y, delta)) => dashboard.scroll(x, y, delta, now),
             None => {}
         }
+        host.save_layout(&mut dashboard);
         t3.sync(&mut dashboard.t3, host.t3_endpoints());
         host.sync_session(&mut dashboard);
         host.poll_updates(
             now.naive_local(),
             start.elapsed(),
-            input.is_some() || dashboard.settings_open() || dashboard.timer_active(),
+            input.is_some()
+                || dashboard.settings_open()
+                || dashboard.timer_active()
+                || dashboard.animating(),
         );
         dashboard
             .render(now)
@@ -107,7 +114,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let pitch = frame.stride() as usize;
     texture.update(None, &frame.data()?, pitch)?;
     let mut events = sdl.event_pump()?;
-    let mut drag = None;
     loop {
         canvas.clear();
         canvas.copy(&texture, None, None)?;
@@ -130,26 +136,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                 x,
                 y,
                 ..
-            }) => {
-                drag = Some((x, y, y));
-                Some(Input::Tap(x, y))
-            }
-            Some(Event::MouseMotion { mousestate, y, .. }) if mousestate.left() => {
-                drag.as_mut().map(|(x, start, last)| {
-                    let delta = *last - y;
-                    *last = y;
-                    Input::Scroll(*x, *start, delta)
-                })
-            }
+            }) => Some(Input::Tap(x, y)),
+            Some(Event::MouseMotion {
+                mousestate, x, y, ..
+            }) if mousestate.left() => Some(Input::Move(x, y)),
             Some(Event::MouseButtonUp {
                 x,
                 y,
                 mouse_btn: sdl2::mouse::MouseButton::Left,
                 ..
-            }) => {
-                drag = None;
-                Some(Input::Release(x, y))
-            }
+            }) => Some(Input::Release(x, y)),
             Some(Event::MouseWheel {
                 mouse_x,
                 mouse_y,

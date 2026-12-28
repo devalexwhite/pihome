@@ -334,6 +334,7 @@ impl Service {
                     next.hey_token = self.config.hey_token.clone()
                 }
                 next.t3_endpoints = self.config.t3_endpoints.clone();
+                next.widgets = self.config.widgets.clone();
                 next.validate()?;
                 next.save(&self.path).map_err(|_| "Cannot save settings")?;
                 self.config = next;

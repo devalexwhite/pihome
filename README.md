@@ -68,7 +68,7 @@ Set the package version in [Cargo.toml](Cargo.toml), refresh [Cargo.lock](Cargo.
 - **Weather** · Search for a city or postal code, pick a result, select 5, 15, 30 or 60 minutes and °C or °F, then save. Search and forecasts require internet access.
 - **X** · Supply one public handle and an X API bearer token with recent search access. This requests up to 20 recent posts. API usage may incur charges. Clear the handle to disconnect.
 - **HEY Email and HEY Calendar** · Toggle each independently. Enter a HEY access token under **HEY connection**, or install the [official HEY CLI](https://github.com/basecamp/hey-cli) and run `hey auth login` as the user running PiHome for a refreshable login. Manually supplied tokens need replacing when they expire. The display shows Imbox thread subjects and senders, and calendar events including recurring occurrences.
-- **RSS** · Add up to eight HTTPS RSS or Atom feed URLs, one per line. Entries need a title and a publication or update time.
+- **RSS** · Add up to eight HTTPS RSS or Atom feed URLs, one per line. In **Integrations → RSS**, tap **Import OPML** to append feeds from a file, including nested folders. PiHome keeps existing addresses, skips duplicates and invalid URLs, and fills the remaining slots in file order. Review the list and tap **Save**. The file stays on your phone. Entries need a title and a publication or update time.
 
 Integrations refresh every 15 minutes and retry failures after five minutes. The phone shows each source's last update or error. Only configured sources contribute events.
 

@@ -8,6 +8,7 @@ pub enum State {
     Input,
     Working,
     Pr,
+    Idle,
 }
 impl State {
     pub fn classify(status: &str, pending: bool, pr: Option<u64>) -> Option<Self> {
@@ -28,6 +29,11 @@ pub struct Session {
     pub state: State,
     pub pr: Option<u64>,
     pub environment: Option<String>,
+}
+impl Session {
+    fn same_thread(&self, other: &Self) -> bool {
+        self.id == other.id && self.environment == other.environment
+    }
 }
 #[derive(PartialEq, Debug)]
 pub struct Question {
@@ -70,6 +76,7 @@ impl Question {
         })
     }
 }
+#[derive(PartialEq)]
 pub struct Chat {
     pub messages: Vec<(bool, String)>,
     pub question: Option<Question>,
@@ -201,7 +208,12 @@ impl Module {
     pub fn receive(&mut self, reply: Reply) {
         self.sending = false;
         self.busy = false;
-        self.next = self.now + Duration::from_secs(4);
+        // Poll from completion so a slow request never creates a backlog.
+        let interval = match &reply {
+            Reply::List(Some(_)) | Reply::Chat(_, Some(_)) => 1,
+            _ => 4,
+        };
+        self.next = self.now + Duration::from_secs(interval);
         match reply {
             Reply::Missing if self.open => {
                 self.open = false;
@@ -221,7 +233,28 @@ impl Module {
                 self.sessions = list;
                 self.list_offset = self.list_offset.min(self.list_max());
             }
-            Reply::Chat(s, chat) if self.selected.as_ref() == Some(&s) => {
+            Reply::Chat(s, chat)
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|current| current.same_thread(&s)) =>
+            {
+                if let Some(rows) = &mut self.sessions {
+                    rows.retain_mut(|row| {
+                        if row.same_thread(&s) {
+                            if s.state == State::Idle {
+                                return false;
+                            }
+                            row.clone_from(&s);
+                        }
+                        true
+                    });
+                    self.list_offset = self.list_offset.min(self.list_max());
+                }
+                self.selected = Some(s);
+                if self.chat == chat {
+                    return;
+                }
                 if self.chat.as_ref().and_then(|c| c.question.as_ref())
                     != chat.as_ref().and_then(|c| c.question.as_ref())
                 {
@@ -479,6 +512,41 @@ mod tests {
         m.update(SLIDE);
         m
     }
+    #[test]
+    fn refreshes_list_and_open_chat_without_taps_or_overlapping_reads() {
+        let mut m = open();
+        m.update(Duration::from_secs(1));
+        assert!(matches!(m.request(), Some(Action::List)));
+        m.receive(Reply::List(Some(vec![session(State::Working)])));
+        assert!(m.tap_panel(560, 440));
+        let Some(Action::Read(mut s)) = m.request() else {
+            panic!()
+        };
+        let chat = || {
+            Some(Chat {
+                messages: vec![(true, "Check build".into())],
+                question: None,
+            })
+        };
+        m.receive(Reply::Chat(s.clone(), chat()));
+        m.update(Duration::from_secs(2));
+        assert!(matches!(m.request(), Some(Action::Read(_))));
+        m.update(Duration::from_secs(4));
+        assert!(m.request().is_none());
+        s.title = "Build report".into();
+        s.state = State::Idle;
+        m.receive(Reply::Chat(s.clone(), chat()));
+        assert_eq!(m.selected.as_ref(), Some(&s));
+        assert_eq!(m.count(), 0);
+        m.update(Duration::from_secs(5));
+        assert!(matches!(m.request(), Some(Action::Read(target)) if target == s));
+        let mut updated = chat().unwrap();
+        updated.messages.push((false, "Passed".into()));
+        m.receive(Reply::Chat(s, Some(updated)));
+        assert!(m.lines.iter().any(|(_, text)| text == "Passed"));
+        assert_eq!(m.scroll, 0);
+    }
+
     #[test]
     fn only_pending_questions_allow_answers() {
         let mut m = open();

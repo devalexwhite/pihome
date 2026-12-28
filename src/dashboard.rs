@@ -2,6 +2,7 @@ mod clock;
 mod drawer;
 mod launcher;
 pub mod settings;
+pub mod t3;
 pub mod timeline;
 mod tomato_timer;
 use launcher::Action;
@@ -65,6 +66,7 @@ pub const HEIGHT: u32 = 480;
 
 pub struct Dashboard {
     slide: Slide,
+    pub t3: t3::Module,
     drawer: drawer::Drawer,
     pub settings: settings::Settings,
     show_settings: bool,
@@ -80,6 +82,7 @@ impl Dashboard {
     pub fn new(location: Coordinates) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             slide: Slide::default(),
+            t3: Default::default(),
             drawer: Default::default(),
             settings: Default::default(),
             show_settings: false,
@@ -96,6 +99,7 @@ impl Dashboard {
         self.slide.advance(elapsed.saturating_sub(self.elapsed));
         self.elapsed = elapsed;
         self.timeline.update(elapsed);
+        self.t3.update(elapsed);
         if !self.slide.opening && self.slide.position.is_zero() {
             self.timer = None;
         }
@@ -115,6 +119,7 @@ impl Dashboard {
         };
         self.drawer.animating(self.elapsed)
             || (self.drawer.open && !self.show_settings && self.timeline.animating())
+            || self.t3.animating()
             || self.slide.position != target
             || self
                 .timer
@@ -136,7 +141,17 @@ impl Dashboard {
     }
 
     pub fn tap(&mut self, x: i32, y: i32) {
+        if self.t3.modal() {
+            self.t3.tap_modal(x, y);
+            return;
+        }
         let (bar, reveal) = self.launcher_bounds();
+        if reveal == 0.
+            && !self.timer.as_ref().is_some_and(TomatoTimer::finished)
+            && self.t3.tap_panel(x, y)
+        {
+            return;
+        }
         let left = bar.at(y);
         if (left..left + 64).contains(&x) {
             match launcher::tap(x, y, bar, reveal, self.show_settings) {
@@ -149,6 +164,7 @@ impl Dashboard {
                 }
                 Some(Action::Refresh) => self.timeline.refresh(self.elapsed),
                 Some(Action::Filter(source)) => self.timeline.toggle_filter(source),
+                Some(Action::T3) => self.t3.toggle(),
                 Some(Action::TomatoTimer) => {
                     self.slide.opening = !self.slide.opening;
                     if self.slide.opening {
@@ -177,7 +193,14 @@ impl Dashboard {
         self.show_settings && self.drawer.open
     }
     pub fn scroll(&mut self, x: i32, y: i32, delta: i32, now: DateTime<Local>) {
-        let (bar, _) = self.launcher_bounds();
+        if self.t3.modal() {
+            self.t3.scroll(delta);
+            return;
+        }
+        let (bar, reveal) = self.launcher_bounds();
+        if reveal == 0. && !self.timer.as_ref().is_some_and(TomatoTimer::finished) {
+            self.t3.scroll_panel(x, y, delta);
+        }
         if !self.show_settings
             && self.drawer.open
             && (0..HEIGHT as i32).contains(&y)
@@ -200,6 +223,9 @@ impl Dashboard {
         clock::draw(&c, &self.fonts, now.naive_local(), light.night > 0.65)?;
         c.restore()?;
         let (bar, reveal) = self.launcher_bounds();
+        if !self.timer.as_ref().is_some_and(TomatoTimer::finished) {
+            self.t3.draw_panel(&c, &self.fonts, light.night > 0.65)?;
+        }
         if let Some(timer) = &self.timer {
             let bounds = self.slide.timer_bounds(timer, bar.top.min(bar.bottom));
             bounds.draw(&c, || {
@@ -211,6 +237,7 @@ impl Dashboard {
                 &c,
                 edge,
                 self.slide.progress(),
+                self.t3.open,
                 reveal,
                 self.show_settings,
                 self.timeline.refresh_seconds(),
@@ -229,6 +256,7 @@ impl Dashboard {
                 launcher::draw_filter_indicator(&c, border, reveal, self.timeline.filter)?;
             }
         }
+        self.t3.draw_modal(&c, &self.fonts)?;
         Ok(frame)
     }
 }

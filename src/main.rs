@@ -2,6 +2,7 @@ mod dashboard;
 mod preview;
 mod settings;
 mod sources;
+mod t3;
 mod weather;
 use chrono::Local;
 use dashboard::{Dashboard, HEIGHT, WIDTH};
@@ -15,6 +16,7 @@ use std::{env, error::Error, fs::File};
 #[derive(Clone, Copy)]
 enum Input {
     Tap(i32, i32),
+    Release(i32, i32),
     Scroll(i32, i32, i32),
 }
 
@@ -63,14 +65,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let start = std::time::Instant::now();
     let mut host = settings::Host::start(args == ["--preview"])?;
+    let t3 = t3::Host::new();
     let mut render = |input: Option<Input>| {
         host.update(&mut dashboard, start.elapsed());
         let now = Local::now();
         match input {
+            Some(Input::Release(x, y)) => dashboard.t3.release(x, y),
             Some(Input::Tap(x, y)) => dashboard.tap(x, y),
             Some(Input::Scroll(x, y, delta)) => dashboard.scroll(x, y, delta, now),
             None => {}
         }
+        t3.sync(&mut dashboard.t3);
         host.sync_session(&mut dashboard);
         host.poll_updates(
             now.naive_local(),
@@ -136,9 +141,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Input::Scroll(*x, *start, delta)
                 })
             }
-            Some(Event::MouseButtonUp { .. }) => {
+            Some(Event::MouseButtonUp {
+                x,
+                y,
+                mouse_btn: sdl2::mouse::MouseButton::Left,
+                ..
+            }) => {
                 drag = None;
-                None
+                Some(Input::Release(x, y))
             }
             Some(Event::MouseWheel {
                 mouse_x,

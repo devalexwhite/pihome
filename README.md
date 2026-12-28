@@ -39,6 +39,16 @@ The clock uses the host’s local time. Both displays animate the landscape at u
 
 For manual use run `mise x rust@stable -- cargo run -- --preview` and open http://127.0.0.1:8480/. Stop with Ctrl+C. Restart after Rust or HTML changes.
 
+## T3 Code sessions
+
+Tap the robot above the tomato to toggle active sessions, pending input and open pull requests. Tap a row to read up to 100 recent messages. Drag to scroll. For an answerable question, tap **ANSWER**, select an option or type a response, then tap **SEND ANSWER**. Approvals and secrets stay in T3.
+
+PiHome looks for `t3` on the host PATH or in `~/.local/bin`. If missing, **INSTALL T3** runs the [official installer](https://t3.codes/install.sh) as the current user. Run `t3 connect` in a terminal afterward and sign in with T3 Connect.
+
+Local sessions use the read-only T3 v2 SQLite projections under `$T3CODE_HOME/userdata` (default `~/.t3/userdata`), tested with T3 v0.1.18. Schema changes may require an update. PiHome rechecks the pending question before calling `t3 thread send`. T3 routes messages to the current question, so avoid answering simultaneously from another client.
+
+For linked machines, configure [T3 outside-agent access](https://t3.codes/docs/outside-agents) on the host. Set `PIHOME_T3_MCP_URL` to the host MCP endpoint and `PIHOME_T3_TOKEN_FILE` to a private file containing its OAuth bearer token. PiHome uses the granted permissions to list reachable linked environments and read sessions. Answering requires message permission. Renew expired tokens externally. Without these settings, only local sessions appear.
+
 ## Phone settings
 
 Tap the winking gear below the tomato. Scan the code with a phone on the same Wi-Fi and keep the drawer open while editing. Save applies changes immediately. Closing the drawer or waiting ten minutes ends the session. Reopen it for a new code. The temporary settings server listens on the Wi-Fi IPv4 address on TCP port 8481. The phone needs a direct route to that address.

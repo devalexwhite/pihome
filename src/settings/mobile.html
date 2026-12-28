@@ -152,7 +152,8 @@
     summary {
       font-size: 18px;
     }
-    #updateNote:empty {
+    #updateNote:empty,
+    #opmlNote:empty {
       display: none;
     }
     .group p {
@@ -462,6 +463,9 @@
             spellcheck="false"
           ></textarea>
           <p>One HTTPS address per line, up to eight.</p>
+          <button type="button" id="importOpml">Import OPML</button>
+          <input hidden type="file" id="opml" accept=".opml,.xml,text/x-opml,application/xml,text/xml" />
+          <p id="opmlNote" role="status"></p>
         </div>
       </details>
       <details>
@@ -596,6 +600,73 @@
         $("find").querySelector("button").disabled = false;
       }
     };
+    function feedUrls() {
+      return $("rss").value.split(/\s+/).filter(Boolean);
+    }
+    function feedUrl(link) {
+      try {
+        const url = new URL(link);
+        if (/^https:\/\//i.test(link) && !/\s/.test(link) && !url.username && !url.password)
+          return url.href;
+      } catch {
+        // A manually entered address may still be incomplete.
+      }
+    }
+    function importOpml(xml) {
+      const doc = new DOMParser().parseFromString(xml, "application/xml");
+      const body = doc.querySelector("opml > body");
+      if (!body || body.parentNode !== doc.documentElement || doc.querySelector("parsererror"))
+        return "Choose a valid OPML file.";
+
+      const feeds = feedUrls();
+      const seen = new Set(feeds.map(feedUrl));
+      const added = [];
+      let duplicates = 0, invalid = 0, overflow = 0;
+      for (const outline of body.querySelectorAll("outline[xmlUrl], outline[xmlurl]")) {
+        const link = (outline.getAttribute("xmlUrl") ?? outline.getAttribute("xmlurl")).trim();
+        const url = feedUrl(link);
+        if (!url) {
+          invalid++;
+          continue;
+        }
+        if (seen.has(url)) {
+          duplicates++;
+          continue;
+        }
+        seen.add(url);
+        if (feeds.length + added.length >= 8) overflow++;
+        else added.push(link);
+      }
+      if (added.length) {
+        $("rss").value = feeds.concat(added).join("\n");
+        edited();
+      }
+      const summary = [];
+      if (added.length) summary.push(`Added ${added.length} new ${added.length === 1 ? "feed" : "feeds"}.`);
+      if (duplicates) summary.push(`Skipped ${duplicates} ${duplicates === 1 ? "duplicate" : "duplicates"}.`);
+      if (invalid) summary.push(`Skipped ${invalid} without a valid HTTPS address.`);
+      if (overflow) summary.push(`Skipped ${overflow} over the eight-feed limit.`);
+      return summary.join(" ") || "No feeds found in this OPML file.";
+    }
+    $("importOpml").onclick = () => $("opml").click();
+    $("opml").oninput = (event) => event.stopPropagation();
+    $("opml").onchange = async () => {
+      const file = $("opml").files[0];
+      if (!file) return;
+      $("opml").value = "";
+      $("main").inert = true;
+      $("save").disabled = true;
+      $("opmlNote").textContent = "Reading OPML…";
+      try {
+        $("opmlNote").textContent = importOpml(await file.text());
+      } catch {
+        $("opmlNote").textContent = "Could not read this file. Try another OPML file.";
+      } finally {
+        $("main").inert = false;
+        $("save").disabled = !dirty;
+      }
+    };
+    $("rss").oninput = () => ($("opmlNote").textContent = "");
     $("integrations").oninput = edited;
     $("automaticUpdates").onchange = edited;
     function tokens(c) {
@@ -625,7 +696,7 @@
           forgetHey: $("forgetHey").checked,
           email: $("email").checked,
           calendar: $("calendar").checked,
-          rss: $("rss").value.split(/\s+/).filter(Boolean),
+          rss: feedUrls(),
         });
         tokens(c);
         dirty = false;

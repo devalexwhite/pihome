@@ -3,6 +3,7 @@ pub mod chess;
 mod clock;
 mod dialog;
 mod drawer;
+pub mod freecell;
 mod launcher;
 pub mod settings;
 pub mod t3;
@@ -88,6 +89,8 @@ pub const HEIGHT: u32 = 480;
 pub struct Dashboard {
     slide: Slide,
     pub chess: chess::Module,
+    pub freecell: freecell::Module,
+    cards_in_front: bool,
     pub t3: t3::Module,
     pub verse: verse::Module,
     drawer: drawer::Drawer,
@@ -110,6 +113,8 @@ impl Dashboard {
         Ok(Self {
             slide: Slide::default(),
             chess: Default::default(),
+            freecell: Default::default(),
+            cards_in_front: false,
             t3: Default::default(),
             verse: Default::default(),
             drawer: Default::default(),
@@ -161,8 +166,8 @@ impl Dashboard {
             .panel_bounds(self.layout.get(&Widget::VerseByDawn).map(|p| (p.x, p.y)))
     }
 
-    fn chess_bounds(&self) -> Rect {
-        let anchor = self.layout.get(&Widget::Chess).copied().unwrap_or_else(|| {
+    fn game_anchor(&self, game: Widget) -> Point {
+        self.layout.get(&game).copied().unwrap_or_else(|| {
             // Give the clock a full module gap, yielding it as the timer slides in.
             let gap = if self.layout.contains_key(&Widget::TomatoTimer) {
                 16
@@ -173,13 +178,31 @@ impl Dashboard {
                 x: 16,
                 y: 16 + clock::HEIGHT as i32 + gap,
             }
-        });
-        self.chess.bounds(anchor)
+        })
+    }
+
+    fn chess_bounds(&self) -> Rect {
+        self.chess.bounds(self.game_anchor(Widget::Chess))
+    }
+
+    fn freecell_bounds(&self) -> Rect {
+        self.freecell.bounds(self.game_anchor(Widget::FreeCell))
+    }
+
+    // Back to front. The most recently opened game wins an overlap,
+    // unless the other one is maximized.
+    fn games(&self) -> [Widget; 2] {
+        if self.freecell.raised() || self.cards_in_front && !self.chess.raised() {
+            [Widget::Chess, Widget::FreeCell]
+        } else {
+            [Widget::FreeCell, Widget::Chess]
+        }
     }
 
     fn widget_size(&self, widget: Widget) -> (i32, i32) {
         match widget {
             Widget::Chess => chess::SIZE,
+            Widget::FreeCell => freecell::SIZE,
             Widget::Clock => (clock::WIDTH as i32, clock::HEIGHT as i32),
             Widget::TomatoTimer => (240, 68),
             Widget::T3 => self.t3.panel_size(),
@@ -193,6 +216,7 @@ impl Dashboard {
         self.elapsed = elapsed;
         self.timeline.update(elapsed);
         self.chess.update(elapsed);
+        self.freecell.update(elapsed);
         self.t3.update(elapsed);
         self.verse.update(elapsed);
         self.update_shortcuts(delta);
@@ -223,6 +247,7 @@ impl Dashboard {
             || self.t3.animating()
             || self.verse.animating()
             || self.chess.animating()
+            || self.freecell.animating()
             || self.slide.animating()
             || self.drag.is_some()
             || self
@@ -250,6 +275,7 @@ impl Dashboard {
             [
                 (App::TomatoTimer, self.slide.opening),
                 (App::Chess, self.chess.is_open()),
+                (App::FreeCell, self.freecell.is_open()),
                 (App::T3, self.t3.open),
                 (App::VerseByDawn, self.verse.open),
             ],
@@ -260,7 +286,14 @@ impl Dashboard {
         match app {
             App::Settings => self.drawer.panel = Panel::Settings,
             App::VerseByDawn => self.verse.toggle(),
-            App::Chess => self.chess.toggle(),
+            App::Chess => {
+                self.chess.toggle();
+                self.cards_in_front = false;
+            }
+            App::FreeCell => {
+                self.freecell.toggle();
+                self.cards_in_front = true;
+            }
             App::T3 => self.t3.toggle(),
             App::TomatoTimer => {
                 self.slide.opening = !self.slide.opening;
@@ -290,6 +323,9 @@ impl Dashboard {
         let (bar, reveal) = self.launcher_bounds();
         if self.chess_bounds().local(x, y).is_none() {
             self.chess.close_menu();
+        }
+        if self.freecell_bounds().local(x, y).is_none() {
+            self.freecell.close_menu();
         }
         let left = bar.at(y);
         if (left..left + 64).contains(&x) {
@@ -328,16 +364,30 @@ impl Dashboard {
             return;
         }
         let finished = self.timer.as_ref().is_some_and(TomatoTimer::finished);
-        if reveal == 0. && (!finished || self.chess.raised()) {
-            let bounds = self.chess_bounds();
-            if let Some((lx, ly)) = bounds.local(x, y) {
-                if self.chess.press(lx, ly) {
-                    self.drag = Some(DragState::arm(Widget::Chess, self.elapsed, x, y, bounds));
+        if reveal == 0. {
+            for game in self.games().into_iter().rev() {
+                let (bounds, raised) = match game {
+                    Widget::Chess => (self.chess_bounds(), self.chess.raised()),
+                    Widget::FreeCell => (self.freecell_bounds(), self.freecell.raised()),
+                    _ => unreachable!(),
+                };
+                if finished && !raised {
+                    continue;
                 }
-                return;
-            }
-            if self.chess.raised() {
-                return;
+                if let Some((lx, ly)) = bounds.local(x, y) {
+                    let movable = match game {
+                        Widget::Chess => self.chess.press(lx, ly),
+                        Widget::FreeCell => self.freecell.press(lx, ly),
+                        _ => unreachable!(),
+                    };
+                    if movable {
+                        self.drag = Some(DragState::arm(game, self.elapsed, x, y, bounds));
+                    }
+                    return;
+                }
+                if raised {
+                    return;
+                }
             }
         }
         if finished {
@@ -426,6 +476,7 @@ impl Dashboard {
                 } => {
                     let (w, h) = match *widget {
                         Widget::Chess => chess::SIZE,
+                        Widget::FreeCell => freecell::SIZE,
                         Widget::Clock => (clock::WIDTH as i32, clock::HEIGHT as i32),
                         Widget::TomatoTimer => (240, 68),
                         Widget::T3 => self.t3.panel_size(),
@@ -452,6 +503,10 @@ impl Dashboard {
         if self.chess.drag(x - bounds.0, y - bounds.1) {
             return;
         }
+        let cards = self.freecell_bounds();
+        if self.freecell.drag(x - cards.0, y - cards.1) {
+            return;
+        }
         if !self.timeline.moving(x, y) {
             return;
         }
@@ -472,6 +527,8 @@ impl Dashboard {
         }
         let chess = self.chess_bounds();
         self.chess.release(x - chess.0, y - chess.1);
+        let cards = self.freecell_bounds();
+        self.freecell.release(x - cards.0, y - cards.1);
         let t3_bounds = self.t3_bounds();
         let verse_bounds = self.verse_bounds();
         match self.drag.take() {
@@ -520,7 +577,7 @@ impl Dashboard {
                 }
                 Widget::T3 => self.t3.release_in(t3_bounds, x, y),
                 Widget::VerseByDawn => self.verse.release_in(verse_bounds, x, y),
-                Widget::Clock | Widget::Chess => {}
+                Widget::Clock | Widget::Chess | Widget::FreeCell => {}
             },
             None => {
                 self.t3.release_in(t3_bounds, x, y);
@@ -551,6 +608,8 @@ impl Dashboard {
         }
         let (bar, reveal) = self.launcher_bounds();
         if reveal == 0.
+            && !self.freecell.raised()
+            && self.freecell_bounds().local(x, y).is_none()
             && !self.chess.raised()
             && self.chess_bounds().local(x, y).is_none()
             && !self.timer.as_ref().is_some_and(TomatoTimer::finished)
@@ -579,7 +638,7 @@ impl Dashboard {
 
         // Fade the other widgets as the enlarged board takes focus. Keep the
         // landscape visible through its dither, without text behind the pieces.
-        let focus = self.chess.focus();
+        let focus = self.chess.focus().max(self.freecell.focus());
         if focus < 1. {
             if focus > 0. {
                 c.push_group();
@@ -613,18 +672,36 @@ impl Dashboard {
                 c.paint_with_alpha(1. - focus)?;
             }
         }
-        if (!finished || self.chess.raised())
-            && self.chess.progress() > 0.
-            && dragging.map(|d| d.0) != Some(Widget::Chess)
-        {
-            self.chess_bounds()
-                .draw(&c, || self.chess.draw(&c, &self.fonts))?;
+        for game in self.games() {
+            if dragging.map(|d| d.0) == Some(game) {
+                continue;
+            }
+            match game {
+                Widget::Chess
+                    if (!finished || self.chess.raised())
+                        && self.chess.progress() > 0.
+                        && !self.freecell.raised() =>
+                {
+                    self.chess_bounds()
+                        .draw(&c, || self.chess.draw(&c, &self.fonts))?
+                }
+                Widget::FreeCell
+                    if (!finished || self.freecell.raised())
+                        && self.freecell.progress() > 0.
+                        && !self.chess.raised() =>
+                {
+                    self.freecell_bounds()
+                        .draw(&c, || self.freecell.draw(&c, &self.fonts))?
+                }
+                _ => {}
+            }
         }
         if let Some((widget, x, y, started_at)) = dragging {
             let (w, h) = self.widget_size(widget);
             let elapsed_drag = self.elapsed.saturating_sub(started_at);
             widgets::draw_wiggling(&c, Rect(x, y, w, h), elapsed_drag, dark, || match widget {
                 Widget::Chess => self.chess.draw(&c, &self.fonts),
+                Widget::FreeCell => self.freecell.draw(&c, &self.fonts),
                 Widget::Clock => clock::draw(&c, &self.fonts, now.naive_local(), dark),
                 Widget::T3 => self.t3.draw_panel_local(&c, &self.fonts, dark, w),
                 Widget::VerseByDawn => self.verse.draw_panel_local(&c, &self.fonts, dark, w, h),
@@ -660,6 +737,7 @@ impl Dashboard {
                     |app| match app {
                         App::Settings => 0.,
                         App::Chess => self.chess.progress(),
+                        App::FreeCell => self.freecell.progress(),
                         App::T3 => self.t3.progress(),
                         App::VerseByDawn => self.verse.progress(),
                         App::TomatoTimer => self.slide.progress(),
@@ -812,6 +890,37 @@ mod tests {
         let timer = d.slide.timer_bounds(d.timer.as_ref().unwrap(), 736, None);
         let board = d.chess_bounds();
         assert!(board.1 + board.3 <= timer.1);
+    }
+
+    #[test]
+    fn freecell_opens_from_apps_moves_and_remembers_its_anchor() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        d.tap(768, 448);
+        d.update(SLIDE, None);
+        d.tap(696, 384);
+        d.tap(368, 32);
+        d.update(SLIDE * 2, None);
+        assert!(d.freecell.is_open());
+        let cards = d.freecell_bounds();
+        let clock = d.clock_bounds();
+        assert_eq!((cards.0, cards.1), (clock.0, clock.1 + clock.3 + 16));
+        d.tap(cards.0 + 38, cards.1 + 223);
+        d.pointer_move(cards.0 + 30, cards.1 + 36, Local::now());
+        d.release(cards.0 + 30, cards.1 + 36);
+        assert!(d.freecell.take_save().is_some());
+        d.update(SLIDE * 3, None);
+        assert!(d.render(Local::now()).is_ok());
+        d.tap(cards.0 + 120, cards.1 + 288);
+        d.update(SLIDE * 5, None);
+        d.release(220, 400);
+        let layout = d.take_layout_change().unwrap();
+        assert_eq!(layout[&Widget::FreeCell], Point { x: 100, y: 112 });
+        d.tap(768, 392);
+        assert!(!d.freecell.is_open());
+        d.update(SLIDE * 6, None);
+        d.select_app(App::FreeCell);
+        d.update(SLIDE * 7, None);
+        assert_eq!(d.freecell_bounds().0, 100);
     }
 
     #[test]

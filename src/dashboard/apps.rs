@@ -7,6 +7,7 @@ use cairo::Context;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum App {
     Chess,
+    FreeCell,
     TomatoTimer,
     VerseByDawn,
     T3,
@@ -14,13 +15,14 @@ pub enum App {
 }
 
 use App::*;
-const APPS: [App; 5] = [Chess, TomatoTimer, VerseByDawn, T3, Settings];
+const APPS: [App; 6] = [Chess, TomatoTimer, VerseByDawn, T3, Settings, FreeCell];
 
 impl App {
     fn name(self) -> &'static str {
         match self {
             TomatoTimer => "Tomato Timer",
             Chess => "Chess",
+            FreeCell => "FreeCell",
             T3 => "T3 Code",
             VerseByDawn => "Verse by Dawn",
             Settings => "Settings",
@@ -31,6 +33,7 @@ impl App {
         match self {
             TomatoTimer => super::tomato_timer::draw_icon(c),
             Chess => super::chess::icon(c),
+            FreeCell => super::freecell::icon(c),
             T3 => super::t3::icon(c),
             VerseByDawn => super::verse::icon(c),
             Settings => super::settings::icon(c),
@@ -41,7 +44,7 @@ impl App {
 // Each row follows the moving edge. Reversing the drawer plays the stagger backwards.
 fn tiles(edge: Edge, progress: f64) -> impl Iterator<Item = (App, Rect, f64)> {
     APPS.into_iter().enumerate().map(move |(i, app)| {
-        let t = ((progress - 0.04 - i as f64 * 0.075) / 0.66).clamp(0., 1.);
+        let t = ((progress - 0.04 - i as f64 * 0.06) / 0.66).clamp(0., 1.);
         let visibility = t * t * (3. - 2. * t);
         let y = 80 + i as i32 / 2 * 132 + ((1. - visibility) * 28.).round() as i32;
         let x = edge.at(y + 56) + 16 + i as i32 % 2 * 192;

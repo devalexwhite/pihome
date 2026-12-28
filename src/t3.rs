@@ -27,7 +27,12 @@ impl Host {
             for job in rx {
                 let reply = match job {
                     Action::Install => Reply::Installed(install().is_ok()),
-                    _ if executable().is_none() => Reply::Missing,
+                    _ if executable().is_none()
+                        && (env::var_os("PIHOME_T3_MCP_URL").is_none()
+                            || env::var_os("PIHOME_T3_TOKEN_FILE").is_none()) =>
+                    {
+                        Reply::Missing
+                    }
                     Action::List => {
                         if device.is_empty() {
                             device = cli(&["environment", "name"], None)
@@ -44,7 +49,10 @@ impl Host {
                         }
                         Reply::List(list(&device).ok())
                     }
-                    Action::Read(s) => Reply::Chat(s.clone(), read(&s).ok()),
+                    Action::Read(mut s) => {
+                        let chat = read(&mut s).ok();
+                        Reply::Chat(s, chat)
+                    }
                     Action::Answer(s, id, text) => {
                         Reply::Answered(s.clone(), answer(&s, &id, &text).is_ok())
                     }
@@ -133,49 +141,81 @@ fn db() -> Result<Connection> {
     )?)
 }
 fn list(device: &str) -> Result<Vec<Session>> {
-    let db = db()?;
-    let mut stmt=db.prepare("SELECT t.thread_id,t.title,r.status,json_extract(t.payload_json,'$.pullRequests'),
+    let local = local_sessions(device);
+    let mut sessions = match (local, linked::sessions()) {
+        (Ok(mut local), Ok(remote)) => {
+            for s in remote {
+                if !local.iter().any(|existing| existing.id == s.id) {
+                    local.push(s);
+                }
+            }
+            local
+        }
+        (Ok(local), Err(_)) => local,
+        (Err(_), Ok(remote)) => remote,
+        (Err(e), Err(_)) => return Err(e),
+    };
+    sessions.sort_by_key(|s| s.state);
+    Ok(sessions)
+}
+
+const SESSION_QUERY: &str = "SELECT t.thread_id,t.title,r.status,json_extract(t.payload_json,'$.pullRequests'),
         EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests q WHERE q.thread_id=t.thread_id AND q.resolved_at IS NULL AND q.status NOT IN ('resolved','cancelled','failed'))
         FROM orchestration_v2_projection_threads t
         JOIN orchestration_v2_projection_runs r ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id ORDER BY ordinal DESC LIMIT 1)
         WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND json_extract(t.payload_json,'$.settledAt') IS NULL
-        AND json_extract(t.payload_json,'$.movedTo') IS NULL ORDER BY t.updated_at DESC")?;
+        AND json_extract(t.payload_json,'$.movedTo') IS NULL";
+
+fn session(row: &rusqlite::Row, device: &str) -> rusqlite::Result<Session> {
+    let prs: Value =
+        serde_json::from_str(row.get_ref(3)?.as_str_or_null()?.unwrap_or("[]")).unwrap_or_default();
+    let pr = prs
+        .as_array()
+        .and_then(|a| {
+            a.iter()
+                .find(|p| !matches!(p["snapshot"]["state"].as_str(), Some("merged" | "closed")))
+        })
+        .and_then(|p| p["number"].as_u64());
+
+    Ok(Session {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        device: device.into(),
+        state: State::classify(row.get_ref(2)?.as_str()?, row.get(4)?, pr).unwrap_or(State::Idle),
+        pr,
+        environment: None,
+    })
+}
+
+fn local_sessions(device: &str) -> Result<Vec<Session>> {
+    let db = db()?;
+    let mut stmt = db.prepare(&format!("{SESSION_QUERY} ORDER BY t.updated_at DESC"))?;
     let mut sessions = vec![];
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let prs: Value = serde_json::from_str(row.get_ref(3)?.as_str_or_null()?.unwrap_or("[]"))?;
-        let pr = prs
-            .as_array()
-            .and_then(|a| {
-                a.iter()
-                    .find(|p| !matches!(p["snapshot"]["state"].as_str(), Some("merged" | "closed")))
-            })
-            .and_then(|p| p["number"].as_u64());
-        if let Some(state) = State::classify(row.get_ref(2)?.as_str()?, row.get(4)?, pr) {
-            sessions.push(Session {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                device: device.into(),
-                state,
-                pr,
-                environment: None,
-            });
+        let s = session(row, device)?;
+        if s.state != State::Idle {
+            sessions.push(s);
         }
     }
-    drop(rows);
-    drop(stmt);
-    drop(db);
-    if let Ok(mut linked) = linked::sessions() {
-        sessions.append(&mut linked)
-    }
-    sessions.sort_by_key(|s| s.state);
     Ok(sessions)
 }
-fn read(s: &Session) -> Result<Chat> {
+fn read(s: &mut Session) -> Result<Chat> {
     if s.environment.is_some() {
         return linked::read(s);
     }
     let db = db()?;
+    let db = db.unchecked_transaction()?;
+    let current = db.query_row(
+        &format!("{SESSION_QUERY} AND t.thread_id=?"),
+        [&s.id],
+        |row| session(row, &s.device),
+    );
+    match current {
+        Ok(current) => *s = current,
+        Err(rusqlite::Error::QueryReturnedNoRows) => s.state = State::Idle,
+        Err(e) => return Err(e.into()),
+    }
     let mut stmt=db.prepare("SELECT role,json_extract(payload_json,'$.text') FROM orchestration_v2_projection_messages WHERE thread_id=? AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 100")?;
     let mut messages = stmt
         .query_map([&s.id], |r| {

@@ -41,13 +41,13 @@ For manual use run `mise x rust@stable -- cargo run -- --preview` and open http:
 
 ## T3 Code sessions
 
-Tap the robot above the tomato to toggle active sessions, pending input and open pull requests. Tap a row to read up to 100 recent messages. Drag to scroll. For an answerable question, tap **ANSWER**, select an option or type a response, then tap **SEND ANSWER**. Approvals and secrets stay in T3.
+Tap the robot above the tomato to toggle active sessions, pending input and open pull requests. The visible list or open chat checks for changes one second after each successful read. Updates pause while you compose an answer. Tap a row to read up to 100 recent messages. Drag to scroll. For an answerable question, tap **ANSWER**, select an option or type a response, then tap **SEND ANSWER**. Approvals and secrets stay in T3.
 
 PiHome looks for `t3` on the host PATH or in `~/.local/bin`. If missing, **INSTALL T3** runs the [official installer](https://t3.codes/install.sh) as the current user. Run `t3 connect` in a terminal afterward and sign in with T3 Connect.
 
 Local sessions use the read-only T3 v2 SQLite projections under `$T3CODE_HOME/userdata` (default `~/.t3/userdata`), tested with T3 v0.1.18. Schema changes may require an update. PiHome rechecks the pending question before calling `t3 thread send`. T3 routes messages to the current question, so avoid answering simultaneously from another client.
 
-For linked machines, configure [T3 outside-agent access](https://t3.codes/docs/outside-agents) on the host. Set `PIHOME_T3_MCP_URL` to the host MCP endpoint and `PIHOME_T3_TOKEN_FILE` to a private file containing its OAuth bearer token. PiHome uses the granted permissions to list reachable linked environments and read sessions. Answering requires message permission. Renew expired tokens externally. Without these settings, only local sessions appear.
+For linked machines, configure [T3 outside-agent access](https://t3.codes/docs/outside-agents) on the host. Set `PIHOME_T3_MCP_URL` to the host MCP endpoint and `PIHOME_T3_TOKEN_FILE` to a private file containing its OAuth bearer token. PiHome uses the granted permissions to read sessions on the endpoint host and its reachable linked machines. Answering requires message permission. Renew expired tokens externally. Without these settings, only local sessions appear.
 
 ## Phone settings
 
@@ -78,7 +78,7 @@ The workflow increments the latest stable tag’s patch number in the build chec
 ### Sources
 
 - **Weather** · Search for a city or postal code, pick a result, select 5, 15, 30 or 60 minutes and °C or °F, then save. Search and forecasts require internet access.
-- **HEY Email and HEY Calendar** · Toggle each independently. Enter a HEY access token under **HEY connection**, or install the [official HEY CLI](https://github.com/basecamp/hey-cli) and run `hey auth login` as the user running PiHome for a refreshable login. Manually supplied tokens need replacing when they expire. The display shows Imbox thread subjects and senders, and calendar events including recurring occurrences.
+- **HEY Email and HEY Calendar** · Toggle each independently. Enter a HEY access token under **HEY connection**, or install the [official HEY CLI](https://github.com/basecamp/hey-cli) and run `hey auth login` as the user running PiHome for a refreshable login. PiHome searches the service PATH, then `~/bin` and `~/.local/bin`. A saved token takes precedence and must be replaced when it expires. Select **Remove saved token** to switch back to the CLI. The display shows Imbox thread subjects and senders, and calendar events including recurring occurrences. Both sources start off. Enable them in phone settings and save. Check the status next to each source after refreshing. The timeline covers the past 24 hours and the next 24 hours.
 - **RSS** · Add up to eight HTTPS RSS or Atom feed URLs, one per line. In **Integrations → RSS**, tap **Import OPML** to append feeds from a file, including nested folders. PiHome keeps existing addresses, skips duplicates and invalid URLs, and fills the remaining slots in file order. Review the list and tap **Save**. The file stays on your phone. Entries need a title and a publication or update time.
 
 Integrations refresh every 15 minutes and retry failures after five minutes. The phone shows each source's last update or error. Only configured sources contribute events.

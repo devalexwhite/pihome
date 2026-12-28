@@ -9,7 +9,9 @@ use crate::{
 use chrono::{DateTime, Local, TimeDelta};
 use serde_json::Value;
 use std::{
+    env,
     io::Write,
+    path::Path,
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -157,19 +159,38 @@ fn hey(config: &Config, day: Option<&str>) -> Result<Value> {
         }
         return Ok(json);
     }
+    let mut cmd = Command::new("timeout");
+    if let Some(home) = env::home_dir() {
+        let path = env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+        add_hey_paths(&mut cmd, &home, &path);
+    }
+    hey_cli(cmd, day)
+}
+
+// The systemd user service doesn't source the desktop user's shell profile.
+// Keep PATH precedence, then try both locations used by HEY's installer.
+fn add_hey_paths(cmd: &mut Command, home: &Path, path: &std::ffi::OsStr) {
+    let dirs = [home.join("bin"), home.join(".local/bin")];
+    if let Ok(path) = env::join_paths(env::split_paths(path).chain(dirs)) {
+        cmd.env("PATH", path);
+    }
+}
+
+fn hey_cli(mut cmd: Command, day: Option<&str>) -> Result<Value> {
     let args = match day {
         Some(day) => ["event", "day", day],
         None => ["box", "view", "imbox"],
     };
-    let mut cmd = Command::new("timeout");
     cmd.args(["15", "hey", "--json"]).args(args);
 
-    let output = cmd.output().map_err(|_| "Install timeout and HEY CLI")?;
-    if output.status.code() == Some(127) {
-        return Err("Install HEY CLI on PiHome");
-    }
-    if !output.status.success() {
-        return Err("Check HEY login or token");
+    let output = cmd.output().map_err(|_| "Cannot run timeout")?;
+    match output.status.code() {
+        Some(0) => {}
+        Some(3) => return Err("Run hey auth login as the PiHome user"),
+        Some(124) => return Err("HEY request timed out"),
+        Some(126) => return Err("Cannot execute HEY CLI"),
+        Some(127) => return Err("Install HEY CLI on PiHome"),
+        _ => return Err("HEY failed · run hey doctor"),
     }
     let mut json: Value =
         serde_json::from_slice(&output.stdout).map_err(|_| "Invalid HEY response")?;
@@ -425,6 +446,40 @@ impl Worker {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn service_finds_hey_in_both_user_install_locations() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        for dir in ["bin", ".local/bin"] {
+            let home = tempfile::tempdir().unwrap();
+            let bin = home.path().join(dir);
+            fs::create_dir_all(&bin).unwrap();
+            let cli = bin.join("hey");
+            fs::write(
+                &cli,
+                r#"#!/bin/sh
+case "$*" in
+  "--json box view imbox") echo '{"data":{"postings":[{"name":"Hello"}]}}' ;;
+  "--json event day 2026-12-27") echo '{"data":[{"title":"Lunch"}]}' ;;
+  *) exit 3 ;;
+esac
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
+            let run = |day| {
+                let mut cmd = Command::new("/usr/bin/timeout");
+                add_hey_paths(&mut cmd, home.path(), home.path().as_os_str());
+                hey_cli(cmd, day)
+            };
+            assert_eq!(run(None).unwrap()["postings"][0]["name"], "Hello");
+            assert_eq!(run(Some("2026-12-27")).unwrap()[0]["title"], "Lunch");
+            assert_eq!(
+                run(Some("other")),
+                Err("Run hey auth login as the PiHome user")
+            );
+        }
+    }
 
     #[test]
     fn filtered_refresh_waits_for_current_revisions_and_handles_failure() {

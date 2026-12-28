@@ -69,7 +69,7 @@ fn robot(c: &Context, state: Option<State>) -> Result {
             Rect(38, 16, 4, 2),
         ],
         Some(State::Pr) => &[Rect(32, 4, 14, 2), Rect(38, 0, 2, 12), Rect(44, 10, 4, 4)],
-        None => &[],
+        Some(State::Idle) | None => &[],
     };
     for &Rect(x, y, w, h) in accents {
         fill(c, Rect(x - 2, y - 2, w + 4, h + 4), 1.)?
@@ -120,6 +120,7 @@ fn metadata(s: &Session) -> String {
         State::Input => "Needs input",
         State::Working => "Working",
         State::Pr => "PR",
+        State::Idle => "Idle",
     };
     let label = if let Some(n) = s.pr {
         format!("{status} #{n}")
@@ -324,7 +325,7 @@ impl Module {
             c.set_font_size(20.);
             text(c, 72, 31, &short(&s.title, 43), 0.)?;
             mono(c, f);
-            text(c, 72, 55, &short(&s.device, 52), 0.33)?;
+            text(c, 72, 55, &metadata(s), 0.33)?;
             fill(c, Rect(16, 68, 640, 1), 0.75)?;
             if self.editing {
                 let start = self.draft.chars().count().saturating_sub(60);

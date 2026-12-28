@@ -66,10 +66,22 @@ fn call(name: &str, args: Value) -> Result<Value> {
             .ok_or("Missing response")?,
     )?)
 }
+fn open_pr(t: &Value) -> Option<u64> {
+    t["pullRequests"]
+        .as_array()
+        .and_then(|prs| {
+            prs.iter()
+                .find(|p| p["state"] == "open" || p["state"].is_null())
+        })
+        .and_then(|p| p["number"].as_u64())
+}
 pub(super) fn sessions() -> Result<Vec<Session>> {
     let mut sessions = vec![];
     let links = call("t3_environment_links", json!({}))?;
-    for link in links["links"].as_array().ok_or("No links")? {
+    // The endpoint's own machine isn't included in its list of peers.
+    let host =
+        json!({"environmentId":links["environmentId"],"label":"T3 host","status":"reachable"});
+    for link in std::iter::once(&host).chain(links["links"].as_array().ok_or("No links")?) {
         if link["status"] != "reachable" {
             continue;
         }
@@ -83,13 +95,7 @@ pub(super) fn sessions() -> Result<Vec<Session>> {
                 if !t["movedTo"].is_null() {
                     continue;
                 }
-                let pr = t["pullRequests"]
-                    .as_array()
-                    .and_then(|prs| {
-                        prs.iter()
-                            .find(|p| p["state"] == "open" || p["state"].is_null())
-                    })
-                    .and_then(|p| p["number"].as_u64());
+                let pr = open_pr(t);
                 if let Some(state) = State::classify(
                     t["status"].as_str().unwrap_or(""),
                     t["waitingForInput"] == true,
@@ -113,10 +119,23 @@ pub(super) fn sessions() -> Result<Vec<Session>> {
     }
     Ok(sessions)
 }
-pub(super) fn read(s: &Session) -> Result<Chat> {
+pub(super) fn read(s: &mut Session) -> Result<Chat> {
     let args =
         json!({"environmentId":s.environment,"threadId":s.id,"limit":100,"maxCharsPerItem":20000});
     let v = call("t3_thread_read", args.clone())?;
+    let thread = &v["thread"];
+    if let Some(title) = thread["title"].as_str() {
+        s.title = title.into();
+    }
+    if let Some(status) = thread["status"].as_str() {
+        s.pr = open_pr(thread);
+        s.state = State::classify(
+            status,
+            thread["pendingRequestCount"].as_u64().unwrap_or(0) > 0,
+            s.pr,
+        )
+        .unwrap_or(State::Idle);
+    }
     let messages = v["items"]
         .as_array()
         .ok_or("Missing messages")?
@@ -152,7 +171,12 @@ pub(super) fn read(s: &Session) -> Result<Chat> {
     Ok(Chat { messages, question })
 }
 pub(super) fn answer(s: &Session, id: &str, text: &str) -> Result<()> {
-    if read(s)?.question.as_ref().map(|q| q.id.as_str()) != Some(id) {
+    if read(&mut s.clone())?
+        .question
+        .as_ref()
+        .map(|q| q.id.as_str())
+        != Some(id)
+    {
         return Err("Question changed".into());
     }
     call(

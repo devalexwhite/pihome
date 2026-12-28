@@ -53,27 +53,44 @@ function scrollByPixels({x, y}, delta) {
     });
 }
 
+let pendingMove;
+function movePointer(x, y) {
+    if (pendingMove) {
+        pendingMove.x = x;
+        pendingMove.y = y;
+        return;
+    }
+    pendingMove = {x, y};
+    frames.finally(() => {
+        if (!pendingMove) return;
+        const {x, y} = pendingMove;
+        pendingMove = null;
+        refresh(`/move/${x}/${y}`, 'POST');
+    });
+}
+
 let drag;
 screenImage.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0) return;
     const {x, y} = position(event);
-    drag = {x, y, last: y};
+    drag = {x, y};
     screenImage.setPointerCapture(event.pointerId);
     refresh(`/tap/${x}/${y}`, 'POST');
 });
 screenImage.addEventListener('pointermove', event => {
     if (!event.isPrimary || !drag) return;
-    const {y} = position(event);
-    scrollByPixels(drag, drag.last - y);
-    drag.last = y;
+    const {x, y} = position(event);
+    movePointer(x, y);
 });
 screenImage.addEventListener('pointerup', event => {
     if (!event.isPrimary || !drag) return;
+    pendingMove = null;
     const {x, y} = position(event);
     refresh(`/release/${x}/${y}`, 'POST');
     drag = null;
 });
 screenImage.addEventListener('pointercancel', () => {
+    pendingMove = null;
     if (drag) refresh('/release/-1/-1', 'POST');
     drag = null;
 });

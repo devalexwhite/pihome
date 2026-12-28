@@ -231,6 +231,7 @@ fn hey_cli(mut cmd: Command, day: Option<&str>) -> Result<Value> {
 struct Reading {
     events: Vec<Event>,
     conditions: Option<Conditions>,
+    daily_verse: Option<crate::verse_by_dawn::DailyResponse>,
     failed_feeds: usize,
 }
 
@@ -275,6 +276,16 @@ fn fetch(source: Source, c: &Config) -> Result<Reading> {
                 }
             }
         }
+        Source::VerseByDawn => {
+            let daily =
+                crate::verse_by_dawn::fetch(&c.verse_by_dawn_url, &c.verse_by_dawn_token)?;
+            let events = crate::verse_by_dawn::timeline_events(&daily, Local::now());
+            return Ok(Reading {
+                events,
+                daily_verse: Some(daily),
+                ..Default::default()
+            });
+        }
     }
     Ok(Reading {
         events,
@@ -303,6 +314,7 @@ impl Source {
             Self::Rss => "RSS",
             Self::Email => "HEY Email",
             Self::Calendar => "HEY Calendar",
+            Self::VerseByDawn => "Verse by Dawn",
         }
     }
     fn enabled(self, c: &Config) -> bool {
@@ -311,6 +323,7 @@ impl Source {
             Self::Rss => !c.rss.is_empty(),
             Self::Email => c.email,
             Self::Calendar => c.calendar,
+            Self::VerseByDawn => !c.verse_by_dawn_token.is_empty(),
         }
     }
 }
@@ -335,16 +348,14 @@ impl Sources {
                     let (revision, ref config) = job;
                     if source.enabled(config) {
                         let result = fetch(source, config);
-                        let minutes = if !result.as_ref().is_ok_and(|r| r.failed_feeds == 0) {
-                            if source == Source::Weather {
-                                1
-                            } else {
-                                5
-                            }
+                        let wait = if !result.as_ref().is_ok_and(|r| r.failed_feeds == 0) {
+                            Duration::from_secs(if source == Source::Weather { 60 } else { 300 })
                         } else if source == Source::Weather {
-                            config.weather.refresh
+                            Duration::from_secs(config.weather.refresh * 60)
+                        } else if source == Source::VerseByDawn {
+                            crate::verse_by_dawn::next_refresh_wait(Local::now(), 15)
                         } else {
-                            15
+                            Duration::from_secs(15 * 60)
                         };
                         if results
                             .send(Update {
@@ -356,7 +367,7 @@ impl Sources {
                         {
                             return;
                         }
-                        match recv.recv_timeout(Duration::from_secs(minutes * 60)) {
+                        match recv.recv_timeout(wait) {
                             Err(mpsc::RecvTimeoutError::Timeout) => continue,
                             Err(_) => return,
                             Ok(next) => job = next,
@@ -392,6 +403,16 @@ impl Sources {
         for w in &mut self.workers {
             if new.changed(old, w.source) {
                 d.timeline.events.retain(|e| e.source != w.source);
+                if w.source == Source::VerseByDawn {
+                    if new.verse_by_dawn_token.is_empty() {
+                        d.verse.set_unconfigured();
+                    } else {
+                        d.verse.set_loading();
+                        if old.verse_by_dawn_token.is_empty() {
+                            d.verse.open = true;
+                        }
+                    }
+                }
                 w.schedule(new, &self.status);
             }
         }
@@ -408,6 +429,19 @@ impl Sources {
             for worker in &mut self.workers {
                 if worker.source.enabled(config) {
                     worker.schedule(config, &self.status);
+                }
+            }
+        }
+        if d.verse.take_retry() {
+            if let Some(worker) = self
+                .workers
+                .iter_mut()
+                .find(|w| w.source == Source::VerseByDawn)
+            {
+                if worker.source.enabled(config) {
+                    worker.schedule(config, &self.status);
+                } else {
+                    d.verse.set_unconfigured();
                 }
             }
         }
@@ -431,10 +465,14 @@ impl Sources {
                 Ok(Reading {
                     mut events,
                     conditions,
+                    daily_verse,
                     failed_feeds,
                 }) => {
                     if conditions.is_some() {
                         weather = conditions
+                    }
+                    if let Some(daily) = daily_verse {
+                        d.verse.set_data(daily);
                     }
                     d.timeline.events.retain(|e| e.source != source);
                     for e in &mut events {
@@ -451,6 +489,9 @@ impl Sources {
                 Err(msg) => {
                     // A stale forecast or message should not look newly fetched.
                     d.timeline.events.retain(|e| e.source != source);
+                    if source == Source::VerseByDawn {
+                        d.verse.set_error(msg);
+                    }
                     msg.to_owned()
                 }
             };

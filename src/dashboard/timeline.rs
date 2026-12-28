@@ -14,10 +14,17 @@ pub enum Source {
     Email,
     Weather,
     Calendar,
+    VerseByDawn,
 }
 
 impl Source {
-    pub const ALL: [Self; 4] = [Self::Rss, Self::Email, Self::Weather, Self::Calendar];
+    pub const ALL: [Self; 5] = [
+        Self::Rss,
+        Self::Email,
+        Self::Weather,
+        Self::Calendar,
+        Self::VerseByDawn,
+    ];
 }
 
 #[derive(Clone, Debug)]
@@ -59,7 +66,10 @@ impl<'a> List<'a> {
         }];
         for event in events {
             let at = event.at;
-            let scheduled = matches!(event.source, Source::Calendar | Source::Weather);
+            let scheduled = matches!(
+                event.source,
+                Source::Calendar | Source::Weather | Source::VerseByDawn
+            );
             if filter.is_none_or(|s| s == event.source)
                 && at >= start
                 && at <= end
@@ -385,7 +395,13 @@ mod tests {
         for row in list.rows {
             assert!((row.at - now).abs() <= TimeDelta::days(1));
             if let Kind::Event(e) = row.kind {
-                assert!(row.at <= now || matches!(e.source, Source::Weather | Source::Calendar));
+                assert!(
+                    row.at <= now
+                        || matches!(
+                            e.source,
+                            Source::Weather | Source::Calendar | Source::VerseByDawn
+                        )
+                );
             }
         }
     }

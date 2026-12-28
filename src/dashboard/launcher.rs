@@ -7,12 +7,14 @@ use cairo::Context;
 
 const TOGGLE: Rect = Rect(8, 8, 48, 48);
 const REFRESH: Rect = Rect(8, 64, 48, 48);
+const VERSE: Rect = Rect(8, 192, 48, 48);
 const CHESS: Rect = Rect(8, 248, 48, 48);
 const T3: Rect = Rect(8, 304, 48, 48);
 const TIMER: Rect = Rect(8, 360, 48, 56);
 const SETTINGS: Rect = Rect(8, 424, 48, 48);
 
 pub enum Action {
+    VerseByDawn,
     Chess,
     TomatoTimer,
     T3,
@@ -44,6 +46,9 @@ pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64, settings: bool) -> Option<Ac
         if slot(edge, SETTINGS).local(x, y).is_some() {
             return Some(Action::Settings);
         }
+        if slot(edge, VERSE).local(x, y).is_some() {
+            return Some(Action::VerseByDawn);
+        }
         if slot(edge, CHESS).local(x, y).is_some() {
             return Some(Action::Chess);
         }
@@ -64,7 +69,7 @@ pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64, settings: bool) -> Option<Ac
 pub fn draw(
     c: &Context,
     edge: Edge,
-    [indicator, chess]: [f64; 2],
+    [indicator, chess, verse]: [f64; 3],
     t3: bool,
     reveal: f64,
     settings: bool,
@@ -78,6 +83,11 @@ pub fn draw(
     if opacity < 0.5 {
         c.push_group();
         slot(edge, TOGGLE).draw(c, || timeline_icon(c))?;
+        let book = slot(edge, VERSE);
+        if verse > 0. {
+            active_bar(c, book, verse)?;
+        }
+        book.draw(c, || super::verse::icon(c))?;
         let knight = slot(edge, CHESS);
         if chess > 0. {
             active_bar(c, knight, chess)?;

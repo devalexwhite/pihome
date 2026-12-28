@@ -48,6 +48,24 @@ impl Source {
                     c.line_to(x, -5.);
                 }
             }
+            Self::VerseByDawn => {
+                // Open book with a rising dawn sun above the spine.
+                c.move_to(0., 9.);
+                c.line_to(-10., 7.);
+                c.line_to(-10., -3.);
+                c.line_to(0., -1.);
+                c.line_to(10., -3.);
+                c.line_to(10., 7.);
+                c.close_path();
+                c.move_to(0., -1.);
+                c.line_to(0., 9.);
+                c.new_sub_path();
+                c.arc(0., -4., 4., PI, TAU);
+                for (dx, dy) in [(-0.71, -0.71), (0., -1.), (0.71, -0.71)] {
+                    c.move_to(6. * dx, -4. + 6. * dy);
+                    c.line_to(9. * dx, -4. + 9. * dy);
+                }
+            }
         }
         c.stroke()?;
         c.restore()

@@ -16,6 +16,7 @@ pub enum Widget {
     Chess,
     TomatoTimer,
     T3,
+    VerseByDawn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

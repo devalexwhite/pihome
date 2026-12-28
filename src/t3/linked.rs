@@ -5,7 +5,23 @@
 use super::*;
 use crate::settings::T3Endpoint;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+
+struct McpSession {
+    id: String,
+    protocol_version: String,
+}
+
+fn session_cache() -> &'static Mutex<HashMap<(String, String), McpSession>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), McpSession>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub struct PendingOAuth {
     pub mcp_url: String,
@@ -272,24 +288,38 @@ pub(super) fn env_endpoint() -> Option<T3Endpoint> {
     Some(T3Endpoint { url, label, token })
 }
 
-fn call(endpoint_url: &str, token: &str, name: &str, args: Value) -> Result<Value> {
-    let endpoint = url::Url::parse(endpoint_url)?;
-    if !allowed_url(&endpoint) {
-        return Err("Expected HTTPS or loopback MCP endpoint".into());
-    }
-    let token = token.trim();
-    if token.is_empty() || token.contains(['\r', '\n']) {
-        return Err("Invalid token".into());
-    }
-    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
-    let mut file = tempfile::NamedTempFile::new()?;
-    serde_json::to_writer(&mut file, &body)?;
+fn parse_header(headers: &str, name: &str) -> Option<String> {
+    headers.lines().rev().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(name) {
+            let value = v.trim();
+            if !value.is_empty() && !value.contains(['\r', '\n']) {
+                return Some(value.to_owned());
+            }
+        }
+        None
+    })
+}
+
+fn post_mcp(
+    endpoint: &url::Url,
+    token: &str,
+    session: Option<&McpSession>,
+    body: &Value,
+) -> Result<(String, String)> {
+    let mut body_file = tempfile::NamedTempFile::new()?;
+    serde_json::to_writer(&mut body_file, body)?;
+    let header_file = tempfile::NamedTempFile::new()?;
     let mut child = Command::new("curl")
         .args([
             "-q",
             "-fsS",
             "--max-time",
             "6",
+            "-D",
+        ])
+        .arg(header_file.path())
+        .args([
             "-H",
             "@-",
             "-H",
@@ -298,22 +328,75 @@ fn call(endpoint_url: &str, token: &str, name: &str, args: Value) -> Result<Valu
             "Accept: application/json, text/event-stream",
             "--data-binary",
         ])
-        .arg(format!("@{}", file.path().display()))
+        .arg(format!("@{}", body_file.path().display()))
         .arg(endpoint.as_str())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    writeln!(child.stdin.take().unwrap(), "Authorization: Bearer {token}")?;
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "Authorization: Bearer {token}")?;
+        if let Some(s) = session {
+            writeln!(stdin, "Mcp-Session-Id: {}", s.id)?;
+            writeln!(stdin, "Mcp-Protocol-Version: {}", s.protocol_version)?;
+        }
+    }
     let out = child.wait_with_output()?;
     if !out.status.success() {
         return Err("MCP unavailable".into());
     }
+    let headers = std::fs::read_to_string(header_file.path()).unwrap_or_default();
     let body = String::from_utf8(out.stdout)?;
-    let data = body
+    Ok((headers, body))
+}
+
+fn initialize(endpoint: &url::Url, token: &str) -> Result<McpSession> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "PiHome",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+        },
+    });
+    let (headers, resp_body) = post_mcp(endpoint, token, None, &body)?;
+    let data = resp_body
         .lines()
         .find_map(|l| l.strip_prefix("data:"))
-        .unwrap_or(&body);
+        .unwrap_or(&resp_body);
+    let v: Value = serde_json::from_str(data)?;
+    if v["result"].is_null() {
+        return Err("MCP initialize failed".into());
+    }
+    let id = parse_header(&headers, "mcp-session-id").ok_or("Missing Mcp-Session-Id")?;
+    let protocol_version = parse_header(&headers, "mcp-protocol-version")
+        .or_else(|| v["result"]["protocolVersion"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| MCP_PROTOCOL_VERSION.into());
+    Ok(McpSession {
+        id,
+        protocol_version,
+    })
+}
+
+fn call_once(
+    endpoint: &url::Url,
+    token: &str,
+    session: &McpSession,
+    name: &str,
+    args: &Value,
+) -> Result<Value> {
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let (_headers, resp_body) = post_mcp(endpoint, token, Some(session), &body)?;
+    let data = resp_body
+        .lines()
+        .find_map(|l| l.strip_prefix("data:"))
+        .unwrap_or(&resp_body);
     let v: Value = serde_json::from_str(data)?;
     let result = &v["result"];
     if result.is_null() || result["isError"] == true {
@@ -327,6 +410,42 @@ fn call(endpoint_url: &str, token: &str, name: &str, args: Value) -> Result<Valu
             .as_str()
             .ok_or("Missing response")?,
     )?)
+}
+
+fn call(endpoint_url: &str, token: &str, name: &str, args: Value) -> Result<Value> {
+    let endpoint = url::Url::parse(endpoint_url)?;
+    if !allowed_url(&endpoint) {
+        return Err("Expected HTTPS or loopback MCP endpoint".into());
+    }
+    let token = token.trim();
+    if token.is_empty() || token.contains(['\r', '\n']) {
+        return Err("Invalid token".into());
+    }
+    let key = (endpoint_url.to_owned(), token.to_owned());
+    let cached = session_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .map(|s| McpSession {
+            id: s.id.clone(),
+            protocol_version: s.protocol_version.clone(),
+        });
+    if let Some(session) = cached {
+        if let Ok(result) = call_once(&endpoint, token, &session, name, &args) {
+            return Ok(result);
+        }
+        session_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+    }
+    let session = initialize(&endpoint, token)?;
+    let result = call_once(&endpoint, token, &session, name, &args)?;
+    session_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, session);
+    Ok(result)
 }
 
 fn host_label(endpoint: &str, token: &str) -> Option<String> {
@@ -542,5 +661,111 @@ mod tests {
             pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
+    }
+
+    #[test]
+    fn parses_mcp_session_headers_case_insensitively() {
+        let headers = "HTTP/2 200\r\ncontent-type: application/json\r\nMCP-Session-Id: abc-123\r\nmcp-protocol-version: 2025-06-18\r\n\r\n";
+        assert_eq!(
+            parse_header(headers, "mcp-session-id").as_deref(),
+            Some("abc-123")
+        );
+        assert_eq!(
+            parse_header(headers, "mcp-protocol-version").as_deref(),
+            Some("2025-06-18")
+        );
+    }
+
+    #[test]
+    fn call_initializes_session_reuses_it_and_reinitializes_on_expiry() {
+        use std::io::{BufRead, BufReader, Read};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut active_session = String::new();
+            let mut init_count = 0usize;
+            for step in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let mut content_len = 0usize;
+                let mut session_hdr = None;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("mcp-session-id") {
+                            session_hdr = Some(v.trim().to_owned());
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                reader.read_exact(&mut body).unwrap();
+                let req: Value = serde_json::from_slice(&body).unwrap();
+                let method = req["method"].as_str().unwrap_or("");
+
+                if method == "initialize" {
+                    init_count += 1;
+                    active_session = format!("sess-{init_count}");
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"protocolVersion": "2025-06-18", "capabilities": {}}
+                    })
+                    .to_string();
+                    let wire = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: {active_session}\r\nMcp-Protocol-Version: 2025-06-18\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                        resp.len()
+                    );
+                    stream.write_all(wire.as_bytes()).unwrap();
+                } else if step == 2 {
+                    // Simulate expired session on the third request so call() must re-initialize.
+                    let resp = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"Session expired"}}"#;
+                    let wire = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                        resp.len()
+                    );
+                    stream.write_all(wire.as_bytes()).unwrap();
+                } else if session_hdr.as_deref() == Some(active_session.as_str()) {
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"structuredContent": {"ok": true, "session": active_session}, "isError": false}
+                    })
+                    .to_string();
+                    let wire = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                        resp.len()
+                    );
+                    stream.write_all(wire.as_bytes()).unwrap();
+                } else {
+                    let resp = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"MCP-Session-Id header is required"}}"#;
+                    let wire = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                        resp.len()
+                    );
+                    stream.write_all(wire.as_bytes()).unwrap();
+                }
+            }
+            init_count
+        });
+
+        let url = format!("http://{addr}/mcp");
+        let first = call(&url, "test-token", "t3_environment_links", json!({})).unwrap();
+        assert_eq!(first["session"], "sess-1");
+
+        // Second call hits simulated expiry on sess-1, re-initializes to sess-2, and succeeds.
+        let second = call(&url, "test-token", "t3_environment_links", json!({})).unwrap();
+        assert_eq!(second["session"], "sess-2");
+
+        assert_eq!(server.join().unwrap(), 2);
     }
 }

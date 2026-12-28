@@ -233,6 +233,8 @@ struct Worker {
     source: Source,
     revision: u64,
     tx: Sender<(u64, Config)>,
+    pending: bool,
+    failed: bool,
 }
 
 impl Source {
@@ -314,6 +316,8 @@ impl Sources {
                 source,
                 revision: 0,
                 tx: send,
+                pending: false,
+                failed: false,
             };
             worker.schedule(config, &status);
             workers.push(worker);
@@ -335,7 +339,19 @@ impl Sources {
         self.reset_weather |= old.weather.latitude != new.weather.latitude
             || old.weather.longitude != new.weather.longitude;
     }
-    pub fn poll(&mut self, d: &mut Dashboard) -> Option<Conditions> {
+    pub fn poll(
+        &mut self,
+        d: &mut Dashboard,
+        config: &Config,
+        now: Duration,
+    ) -> Option<Conditions> {
+        if d.timeline.take_request() {
+            for worker in &mut self.workers {
+                if worker.source.enabled(config) {
+                    worker.schedule(config, &self.status);
+                }
+            }
+        }
         let mut weather = std::mem::take(&mut self.reset_weather).then(Conditions::default);
         for Update {
             source,
@@ -343,13 +359,15 @@ impl Sources {
             result,
         } in self.updates.try_iter()
         {
-            if !self
+            let Some(worker) = self
                 .workers
-                .iter()
-                .any(|w| w.source == source && w.revision == revision)
-            {
+                .iter_mut()
+                .find(|w| w.source == source && w.revision == revision)
+            else {
                 continue;
-            }
+            };
+            worker.pending = false;
+            worker.failed = !result.as_ref().is_ok_and(|r| r.failed_feeds == 0);
             let status = match result {
                 Ok(Reading {
                     mut events,
@@ -379,6 +397,10 @@ impl Sources {
             };
             self.status.lock().unwrap().insert(source.name(), status);
         }
+        if !self.workers.iter().any(|w| w.pending) {
+            d.timeline
+                .finish_refresh(now, self.workers.iter().any(|w| w.failed));
+        }
         weather
     }
 }
@@ -394,7 +416,8 @@ impl Worker {
             }
             .into(),
         );
-        let _ = self.tx.send((self.revision, config.clone()));
+        self.failed = self.tx.send((self.revision, config.clone())).is_err();
+        self.pending = self.source.enabled(config) && !self.failed;
     }
 }
 
@@ -402,6 +425,66 @@ impl Worker {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn filtered_refresh_waits_for_current_revisions_and_handles_failure() {
+        let config = Config {
+            calendar: true,
+            email: true,
+            rss: vec!["https://example.org/feed".into()],
+            ..Default::default()
+        };
+        let (tx, updates) = mpsc::channel();
+        let (jobs, requests) = mpsc::channel();
+        let mut sources = Sources {
+            workers: Source::ALL
+                .into_iter()
+                .map(|source| Worker {
+                    source,
+                    revision: 0,
+                    tx: jobs.clone(),
+                    pending: false,
+                    failed: false,
+                })
+                .collect(),
+            updates,
+            status: Default::default(),
+            reset_weather: false,
+        };
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        d.tap(768, 32);
+        let start = Duration::from_secs(1);
+        d.update(start, None);
+        d.tap(368, 448);
+        d.tap(368, 88);
+        sources.poll(&mut d, &config, start);
+        assert_eq!(requests.try_iter().count(), 4);
+        d.tap(368, 88);
+        for source in Source::ALL {
+            tx.send(Update {
+                source,
+                revision: if source == Source::Email { 0 } else { 1 },
+                result: Ok(Reading::default()),
+            })
+            .unwrap();
+        }
+        let later = start * 3;
+        sources.poll(&mut d, &config, later);
+        d.update(later, None);
+        assert_eq!(requests.try_iter().count(), 0);
+        assert!(d.timeline.refresh_seconds().is_some());
+        tx.send(Update {
+            source: Source::Email,
+            revision: 1,
+            result: Err("Offline"),
+        })
+        .unwrap();
+        sources.poll(&mut d, &config, later);
+        assert!(d.timeline.refresh_seconds().is_none());
+        assert_eq!(d.timeline.filter, Some(Source::Rss));
+        d.update(later + Duration::from_secs(4), None);
+        assert!(!d.animating());
+    }
 
     #[test]
     fn rss_uses_publication_time_and_feed_title() {

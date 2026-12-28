@@ -205,7 +205,7 @@ impl Host {
         }
         let w = &self.config.weather;
         d.location = Coordinates::new(w.latitude, w.longitude).unwrap();
-        let weather = self.sources.poll(d);
+        let weather = self.sources.poll(d, &self.config, elapsed);
         d.update(elapsed, weather);
     }
 

@@ -7,11 +7,13 @@ use cairo::Context;
 
 const TOGGLE: Rect = Rect(8, 8, 48, 48);
 const REFRESH: Rect = Rect(8, 64, 48, 48);
+const T3: Rect = Rect(8, 304, 48, 48);
 const TIMER: Rect = Rect(8, 360, 48, 56);
 const SETTINGS: Rect = Rect(8, 424, 48, 48);
 
 pub enum Action {
     TomatoTimer,
+    T3,
     Settings,
     ToggleTimeline,
     Refresh,
@@ -40,6 +42,9 @@ pub fn tap(x: i32, y: i32, edge: Edge, reveal: f64, settings: bool) -> Option<Ac
         if slot(edge, SETTINGS).local(x, y).is_some() {
             return Some(Action::Settings);
         }
+        if slot(edge, T3).local(x, y).is_some() {
+            return Some(Action::T3);
+        }
         return slot(edge, TIMER).local(x, y).map(|_| Action::TomatoTimer);
     }
     if settings {
@@ -55,6 +60,7 @@ pub fn draw(
     c: &Context,
     edge: Edge,
     indicator: f64,
+    t3: bool,
     reveal: f64,
     settings: bool,
     refreshing: Option<f64>,
@@ -77,6 +83,11 @@ pub fn draw(
     if opacity < 0.5 {
         c.push_group();
         slot(edge, TOGGLE).draw(c, || timeline_icon(c))?;
+        let robot = slot(edge, T3);
+        if t3 {
+            active_bar(c, robot, 1.)?;
+        }
+        robot.draw(c, || super::t3::icon(c))?;
         let timer = slot(edge, TIMER);
         if indicator > 0. {
             active_bar(c, timer, indicator)?;

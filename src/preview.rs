@@ -7,7 +7,14 @@ pub fn serve(
     let server = Server::http("127.0.0.1:8480").map_err(std::io::Error::other)?;
     println!("PiHome preview at http://127.0.0.1:8480/");
     for request in server.incoming_requests() {
-        let input = if request.method() == &tiny_http::Method::Post {
+        // Actions can install software or answer a question. Require a custom
+        // header so a cross-origin form cannot synthesize touchscreen taps.
+        let input = if request.method() == &tiny_http::Method::Post
+            && request
+                .headers()
+                .iter()
+                .any(|h| h.field.equiv("X-PiHome") && h.value.as_str() == "1")
+        {
             parse_input(request.url())
         } else {
             None
@@ -40,9 +47,11 @@ pub fn serve(
         } else {
             Response::from_string("Not found").with_status_code(404)
         };
-        if let Err(error) = request
-            .respond(response.with_header("Cache-Control: no-store".parse::<Header>().unwrap()))
-        {
+        if let Err(error) = request.respond(
+            response
+                .with_header("X-Frame-Options: DENY".parse::<Header>().unwrap())
+                .with_header("Cache-Control: no-store".parse::<Header>().unwrap()),
+        ) {
             eprintln!("Preview response failed: {error}");
         }
     }
@@ -71,6 +80,7 @@ fn parse_input(path: &str) -> Option<Input> {
     let x = parts.next()?.parse().ok()?;
     let y = parts.next()?.parse().ok()?;
     match kind {
+        "release" => Some(Input::Release(x, y)),
         "tap" => Some(Input::Tap(x, y)),
         "scroll" => Some(Input::Scroll(x, y, parts.next()?.parse().ok()?)),
         _ => None,

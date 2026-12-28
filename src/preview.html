@@ -17,7 +17,7 @@ function refresh(path = '/frame.png', method = 'GET') {
     let delay = 100;
     frames = frames.then(async () => {
         if (document.hidden && method === 'GET') return;
-        const response = await fetch(path, {method, cache: 'no-store', headers: {Accept: 'image/bmp, image/png'}});
+        const response = await fetch(path, {method, cache: 'no-store', headers: {'X-PiHome': '1', Accept: 'image/bmp, image/png'}});
         if (!response.ok) throw new Error(`PiHome returned ${response.status}`);
         if (response.headers.get('X-Animating') === 'true') delay = 8;
         const previous = screenImage.src;
@@ -66,6 +66,16 @@ screenImage.addEventListener('pointermove', event => {
     const {y} = position(event);
     scrollByPixels(drag, drag.last - y);
     drag.last = y;
+});
+screenImage.addEventListener('pointerup', event => {
+    if (!event.isPrimary || !drag) return;
+    const {x, y} = position(event);
+    refresh(`/release/${x}/${y}`, 'POST');
+    drag = null;
+});
+screenImage.addEventListener('pointercancel', () => {
+    if (drag) refresh('/release/-1/-1', 'POST');
+    drag = null;
 });
 screenImage.addEventListener('lostpointercapture', () => { drag = null; });
 screenImage.addEventListener('wheel', event => {

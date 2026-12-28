@@ -11,6 +11,7 @@ getrandom = "0.3"
 openssl = "0.10"
 qrcode = { version = "0.14", default-features = false }
 rcgen = "0.14"
+rusqlite = { version = "0.43", features = ["bundled"] }
 sdl2 = "0.37"
 semver = "1"
 serde = { version = "1", features = ["derive"] }

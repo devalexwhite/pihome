@@ -5,11 +5,13 @@ pub mod settings;
 pub mod t3;
 pub mod timeline;
 mod tomato_timer;
+pub mod widgets;
 use launcher::Action;
 use std::time::Duration;
 use timeline::Timeline;
 use tomato_timer::TomatoTimer;
 use ui::{Edge, Rect};
+use widgets::{DragState, Layout, Point, Widget, DRAG_SLOP};
 const DRAWER_WIDTH: i32 = WIDTH as i32 / 2;
 const SLIDE: Duration = Duration::from_millis(360);
 
@@ -33,7 +35,7 @@ impl Slide {
         t * t * (3. - 2. * t)
     }
 
-    fn timer_bounds(&self, timer: &TomatoTimer, available: i32) -> Rect {
+    fn timer_bounds(&self, timer: &TomatoTimer, available: i32, anchor: Option<Point>) -> Rect {
         if timer.finished() {
             // Keep both completion buttons on the visible side of the drawer.
             let width = available.min(400);
@@ -44,12 +46,17 @@ impl Slide {
                 292,
             )
         } else {
-            Rect(
-                16,
-                HEIGHT as i32 - (84. * self.progress()).round() as i32,
-                240,
-                68,
-            )
+            let (w, h) = (240, 68);
+            let p = anchor.map_or(Point { x: 16, y: HEIGHT as i32 - 84 }, |pt| {
+                widgets::clamp(pt.x, pt.y, w, h)
+            });
+            let remaining = 1. - self.progress();
+            let y = if p.y + h / 2 < HEIGHT as i32 / 2 {
+                p.y - ((p.y + h) as f64 * remaining).round() as i32
+            } else {
+                p.y + ((HEIGHT as i32 - p.y) as f64 * remaining).round() as i32
+            };
+            Rect(p.x, y, w, h)
         }
     }
 }
@@ -76,6 +83,10 @@ pub struct Dashboard {
     pub location: Coordinates,
     fonts: ui::Fonts,
     landscape: landscape::Landscape,
+    layout: Layout,
+    layout_dirty: bool,
+    drag: Option<DragState>,
+    pointer: Option<(i32, i32, i32)>,
 }
 
 impl Dashboard {
@@ -92,7 +103,45 @@ impl Dashboard {
             location,
             fonts: ui::Fonts::load()?,
             landscape: landscape::Landscape::new()?,
+            layout: Layout::new(),
+            layout_dirty: false,
+            drag: None,
+            pointer: None,
         })
+    }
+
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        self.layout_dirty = false;
+    }
+
+    pub fn take_layout_change(&mut self) -> Option<Layout> {
+        self.layout_dirty.then(|| {
+            self.layout_dirty = false;
+            self.layout.clone()
+        })
+    }
+
+    fn clock_bounds(&self) -> Rect {
+        let (w, h) = (clock::WIDTH as i32, clock::HEIGHT as i32);
+        let p = self
+            .layout
+            .get(&Widget::Clock)
+            .map_or(Point { x: 16, y: 16 }, |pt| widgets::clamp(pt.x, pt.y, w, h));
+        Rect(p.x, p.y, w, h)
+    }
+
+    fn t3_bounds(&self) -> Rect {
+        self.t3
+            .panel_bounds(self.layout.get(&Widget::T3).map(|p| (p.x, p.y)))
+    }
+
+    fn widget_size(&self, widget: Widget) -> (i32, i32) {
+        match widget {
+            Widget::Clock => (clock::WIDTH as i32, clock::HEIGHT as i32),
+            Widget::TomatoTimer => (240, 68),
+            Widget::T3 => self.t3.panel_size(),
+        }
     }
 
     pub fn update(&mut self, elapsed: std::time::Duration, weather: Option<landscape::Conditions>) {
@@ -108,6 +157,11 @@ impl Dashboard {
                 timer.update(elapsed);
             }
         }
+        if let Some(drag) = &mut self.drag {
+            if drag.update(elapsed) == Some(Widget::T3) {
+                self.t3.cancel_press();
+            }
+        }
         self.landscape.update(elapsed, weather);
     }
 
@@ -121,6 +175,7 @@ impl Dashboard {
             || (self.drawer.open && !self.show_settings && self.timeline.animating())
             || self.t3.animating()
             || self.slide.position != target
+            || self.drag.is_some()
             || self
                 .timer
                 .as_ref()
@@ -141,17 +196,13 @@ impl Dashboard {
     }
 
     pub fn tap(&mut self, x: i32, y: i32) {
+        self.pointer = Some((x, y, y));
+        self.drag = None;
         if self.t3.modal() {
             self.t3.tap_modal(x, y);
             return;
         }
         let (bar, reveal) = self.launcher_bounds();
-        if reveal == 0.
-            && !self.timer.as_ref().is_some_and(TomatoTimer::finished)
-            && self.t3.tap_panel(x, y)
-        {
-            return;
-        }
         let left = bar.at(y);
         if (left..left + 64).contains(&x) {
             match launcher::tap(x, y, bar, reveal, self.show_settings) {
@@ -173,15 +224,166 @@ impl Dashboard {
                 }
                 None => {}
             }
-        } else if self.settings_open() && x >= left + 64 {
+            return;
+        }
+        if self.settings_open() && x >= left + 64 {
             self.settings.tap(x - left - 64, y);
-        } else if x < left && self.slide.opening {
+            return;
+        }
+        if x >= left {
+            return;
+        }
+        let finished = self.timer.as_ref().is_some_and(TomatoTimer::finished);
+        if finished {
             if let Some(timer) = &mut self.timer {
-                let bounds = self.slide.timer_bounds(timer, bar.top.min(bar.bottom));
-                if let Some((x, y)) = bounds.local(x, y) {
-                    timer.tap(x, y, self.elapsed, bounds.2);
+                let bounds = self.slide.timer_bounds(
+                    timer,
+                    bar.top.min(bar.bottom),
+                    self.layout.get(&Widget::TomatoTimer).copied(),
+                );
+                if let Some((lx, ly)) = bounds.local(x, y) {
+                    timer.tap(lx, ly, self.elapsed, bounds.2);
                 }
             }
+            return;
+        }
+        if reveal == 0. {
+            if self.slide.opening {
+                if let Some(timer) = &self.timer {
+                    let bounds = self.slide.timer_bounds(
+                        timer,
+                        bar.top.min(bar.bottom),
+                        self.layout.get(&Widget::TomatoTimer).copied(),
+                    );
+                    if bounds.local(x, y).is_some() {
+                        self.drag =
+                            Some(DragState::arm(Widget::TomatoTimer, self.elapsed, x, y, bounds));
+                        return;
+                    }
+                }
+            }
+            let t3_bounds = self.t3_bounds();
+            if self.t3.tap_panel_in(t3_bounds, x, y) {
+                self.drag = Some(DragState::arm(Widget::T3, self.elapsed, x, y, t3_bounds));
+                return;
+            }
+            let clock_bounds = self.clock_bounds();
+            if clock_bounds.local(x, y).is_some() {
+                self.drag = Some(DragState::arm(
+                    Widget::Clock,
+                    self.elapsed,
+                    x,
+                    y,
+                    clock_bounds,
+                ));
+            }
+        } else if self.slide.opening {
+            if let Some(timer) = &mut self.timer {
+                let bounds = self.slide.timer_bounds(
+                    timer,
+                    bar.top.min(bar.bottom),
+                    self.layout.get(&Widget::TomatoTimer).copied(),
+                );
+                if let Some((lx, ly)) = bounds.local(x, y) {
+                    timer.tap(lx, ly, self.elapsed, bounds.2);
+                }
+            }
+        }
+    }
+
+    pub fn pointer_move(&mut self, x: i32, y: i32, now: DateTime<Local>) {
+        if let Some(drag) = &mut self.drag {
+            match drag {
+                DragState::Dragging {
+                    widget,
+                    x: wx,
+                    y: wy,
+                    offset_x,
+                    offset_y,
+                    ..
+                } => {
+                    let (w, h) = match *widget {
+                        Widget::Clock => (clock::WIDTH as i32, clock::HEIGHT as i32),
+                        Widget::TomatoTimer => (240, 68),
+                        Widget::T3 => self.t3.panel_size(),
+                    };
+                    let p = widgets::clamp(x - *offset_x, y - *offset_y, w, h);
+                    *wx = p.x;
+                    *wy = p.y;
+                    return;
+                }
+                DragState::Pending {
+                    start_x, start_y, ..
+                } => {
+                    if start_x.abs_diff(x) <= DRAG_SLOP as u32
+                        && start_y.abs_diff(y) <= DRAG_SLOP as u32
+                    {
+                        return;
+                    }
+                    self.drag = None;
+                }
+            }
+        }
+        if let Some((sx, sy, last_y)) = &mut self.pointer {
+            let delta = *last_y - y;
+            *last_y = y;
+            if delta != 0 {
+                let (sx, sy) = (*sx, *sy);
+                self.scroll(sx, sy, delta, now);
+            }
+        }
+    }
+
+    pub fn release(&mut self, x: i32, y: i32) {
+        self.pointer = None;
+        let t3_bounds = self.t3_bounds();
+        match self.drag.take() {
+            Some(DragState::Dragging {
+                widget,
+                x: wx,
+                y: wy,
+                offset_x,
+                offset_y,
+                ..
+            }) => {
+                let (w, h) = self.widget_size(widget);
+                let (raw_x, raw_y) = if x >= 0 && y >= 0 {
+                    (x - offset_x, y - offset_y)
+                } else {
+                    (wx, wy)
+                };
+                let p = widgets::snap_and_clamp(raw_x, raw_y, w, h);
+                self.layout.insert(widget, p);
+                self.layout_dirty = true;
+                self.t3.cancel_press();
+            }
+            Some(DragState::Pending {
+                widget,
+                start_x,
+                start_y,
+                ..
+            }) => match widget {
+                Widget::TomatoTimer => {
+                    if start_x.abs_diff(x) <= DRAG_SLOP as u32
+                        && start_y.abs_diff(y) <= DRAG_SLOP as u32
+                    {
+                        let (bar, _) = self.launcher_bounds();
+                        if let Some(timer) = &mut self.timer {
+                            let bounds = self.slide.timer_bounds(
+                                timer,
+                                bar.top.min(bar.bottom),
+                                self.layout.get(&Widget::TomatoTimer).copied(),
+                            );
+                            if let Some((lx, ly)) = bounds.local(x, y) {
+                                timer.tap(lx, ly, self.elapsed, bounds.2);
+                            }
+                        }
+                    }
+                }
+                Widget::T3 => self.t3.release_in(t3_bounds, x, y),
+                Widget::Clock => {}
+            },
+            None => self.t3.release_in(t3_bounds, x, y),
         }
     }
 
@@ -199,7 +401,7 @@ impl Dashboard {
         }
         let (bar, reveal) = self.launcher_bounds();
         if reveal == 0. && !self.timer.as_ref().is_some_and(TomatoTimer::finished) {
-            self.t3.scroll_panel(x, y, delta);
+            self.t3.scroll_panel_in(self.t3_bounds(), x, y, delta);
         }
         if !self.show_settings
             && self.drawer.open
@@ -216,20 +418,43 @@ impl Dashboard {
         let light = landscape::Light::at(now.to_utc(), self.location);
         self.landscape.draw(&c, light)?;
 
-        c.save()?;
-        c.translate(16., 16.);
-        c.rectangle(0., 0., clock::WIDTH, clock::HEIGHT);
-        c.clip();
-        clock::draw(&c, &self.fonts, now.naive_local(), light.night > 0.65)?;
-        c.restore()?;
+        let dark = light.night > 0.65;
+        let dragging = self.drag.and_then(|d| d.dragging_widget());
         let (bar, reveal) = self.launcher_bounds();
-        if !self.timer.as_ref().is_some_and(TomatoTimer::finished) {
-            self.t3.draw_panel(&c, &self.fonts, light.night > 0.65)?;
+        let finished = self.timer.as_ref().is_some_and(TomatoTimer::finished);
+
+        if dragging.map(|d| d.0) != Some(Widget::Clock) {
+            let bounds = self.clock_bounds();
+            bounds.draw(&c, || clock::draw(&c, &self.fonts, now.naive_local(), dark))?;
         }
-        if let Some(timer) = &self.timer {
-            let bounds = self.slide.timer_bounds(timer, bar.top.min(bar.bottom));
-            bounds.draw(&c, || {
-                timer.draw(&c, &self.fonts, self.elapsed, light.night > 0.65, bounds.2)
+        if !finished && dragging.map(|d| d.0) != Some(Widget::T3) {
+            self.t3.draw_panel_at(&c, &self.fonts, dark, self.t3_bounds())?;
+        }
+        if dragging.map(|d| d.0) != Some(Widget::TomatoTimer) {
+            if let Some(timer) = &self.timer {
+                let bounds = self.slide.timer_bounds(
+                    timer,
+                    bar.top.min(bar.bottom),
+                    self.layout.get(&Widget::TomatoTimer).copied(),
+                );
+                bounds.draw(&c, || {
+                    timer.draw(&c, &self.fonts, self.elapsed, dark, bounds.2)
+                })?;
+            }
+        }
+        if let Some((widget, x, y, started_at)) = dragging {
+            let (w, h) = self.widget_size(widget);
+            let elapsed_drag = self.elapsed.saturating_sub(started_at);
+            widgets::draw_wiggling(&c, Rect(x, y, w, h), elapsed_drag, dark, || match widget {
+                Widget::Clock => clock::draw(&c, &self.fonts, now.naive_local(), dark),
+                Widget::T3 => self.t3.draw_panel_local(&c, &self.fonts, dark, w),
+                Widget::TomatoTimer => {
+                    if let Some(timer) = &self.timer {
+                        timer.draw(&c, &self.fonts, self.elapsed, dark, w)
+                    } else {
+                        Ok(())
+                    }
+                }
             })?;
         }
         bar.draw(&c, 64, |edge| {
@@ -321,6 +546,7 @@ mod tests {
         d.tap(768, 388);
         d.update(SLIDE, None);
         d.tap(232, 428);
+        d.release(232, 428);
         assert!(d.timer_active());
         d.tap(768, 32);
         d.update(SLIDE + Duration::from_secs(1500), None);
@@ -342,7 +568,9 @@ mod tests {
         d.update(SLIDE / 2, None);
         let timer = d.timer.as_ref().unwrap();
         assert_eq!(
-            d.slide.timer_bounds(timer, d.launcher_bounds().0.top).1,
+            d.slide
+                .timer_bounds(timer, d.launcher_bounds().0.top, None)
+                .1,
             438
         );
         d.tap(768, 388);
@@ -355,10 +583,108 @@ mod tests {
         d.tap(672, 48);
         assert!(d.slide.opening);
         d.tap(232, 428);
+        d.release(232, 428);
         d.update(SLIDE * 2 + Duration::from_secs(1500), None);
         assert!(d.timer.as_ref().unwrap().finished());
         d.tap(768, 388);
         d.update(SLIDE * 3 + Duration::from_secs(1500), None);
         assert!(d.timer.is_none());
+    }
+
+    #[test]
+    fn hold_and_drag_moves_clock_and_emits_layout_change() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        let now = Local::now();
+        d.tap(50, 40);
+        assert!(d.animating());
+        d.update(Duration::from_millis(200), None);
+        assert!(d.drag.and_then(|s| s.dragging_widget()).is_none());
+        d.update(widgets::HOLD_DURATION, None);
+        assert_eq!(
+            d.drag.and_then(|s| s.dragging_widget()).map(|w| w.0),
+            Some(Widget::Clock)
+        );
+        d.pointer_move(350, 220, now);
+        assert!(d.render(now).is_ok());
+        d.release(350, 220);
+        let saved = d.take_layout_change().expect("layout should be dirty");
+        let pos = saved[&Widget::Clock];
+        assert_eq!(pos, Point { x: 316, y: 196 });
+        assert_eq!(d.clock_bounds().0, 316);
+        assert_eq!(d.clock_bounds().1, 196);
+        assert!(d.take_layout_change().is_none());
+    }
+
+    #[test]
+    fn tomato_timer_remembers_dragged_location_across_close_and_reopen() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        let now = Local::now();
+        d.tap(768, 388);
+        d.release(768, 388);
+        d.update(SLIDE, None);
+        // Hold on the play button: dragging must not start the timer.
+        d.tap(232, 428);
+        d.update(SLIDE + widgets::HOLD_DURATION, None);
+        d.pointer_move(448, 152, now);
+        d.release(448, 152);
+        assert!(!d.timer_active());
+        let saved = d.take_layout_change().unwrap();
+        let pos = saved[&Widget::TomatoTimer];
+        assert_eq!(pos, Point { x: 232, y: 120 });
+
+        // Close and reopen: timer returns to the saved position.
+        d.tap(768, 388);
+        d.release(768, 388);
+        d.update(SLIDE * 2 + widgets::HOLD_DURATION, None);
+        assert!(d.timer.is_none());
+        d.tap(768, 388);
+        d.release(768, 388);
+        d.update(SLIDE * 3 + widgets::HOLD_DURATION, None);
+        let timer = d.timer.as_ref().unwrap();
+        let bounds = d
+            .slide
+            .timer_bounds(timer, d.launcher_bounds().0.top, Some(pos));
+        assert_eq!((bounds.0, bounds.1), (232, 120));
+
+        // Quick tap on the play button at its new location starts the timer.
+        d.tap(232 + 216, 120 + 32);
+        d.release(232 + 216, 120 + 32);
+        assert!(d.timer_active());
+    }
+
+    #[test]
+    fn t3_hold_drag_cancels_row_open_and_persists_location() {
+        let mut d = Dashboard::new(crate::weather::HILLIARD).unwrap();
+        let now = Local::now();
+        d.tap(768, 328);
+        d.release(768, 328);
+        d.t3.receive(t3::Reply::List(Some(vec![t3::Session {
+            id: "s1".into(),
+            title: "Build dashboard".into(),
+            device: "Pi".into(),
+            state: t3::State::Working,
+            pr: None,
+            environment: None,
+        }])));
+        d.update(Duration::from_millis(200), None);
+        let before = d.t3_bounds();
+        d.tap(before.0 + 100, before.1 + 24);
+        d.update(Duration::from_millis(200) + widgets::HOLD_DURATION, None);
+        d.pointer_move(180, 144, now);
+        d.release(180, 144);
+        assert!(!d.t3.modal());
+        let saved = d.take_layout_change().unwrap();
+        let pos = saved[&Widget::T3];
+        assert_eq!(pos, Point { x: 80, y: 120 });
+
+        // Close and reopen T3; it stays at the saved location.
+        d.tap(768, 328);
+        d.release(768, 328);
+        d.update(Duration::from_secs(2), None);
+        d.tap(768, 328);
+        d.release(768, 328);
+        d.update(Duration::from_secs(3), None);
+        let after = d.t3_bounds();
+        assert_eq!((after.0, after.1), (80, 120));
     }
 }

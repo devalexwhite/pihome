@@ -240,6 +240,7 @@ impl Service {
                 } else if next.hey_token.is_empty() {
                     next.hey_token = self.config.hey_token.clone()
                 }
+                next.widgets = self.config.widgets.clone();
                 next.validate()?;
                 next.save(&self.path).map_err(|_| "Cannot save settings")?;
                 self.config = next;

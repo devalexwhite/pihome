@@ -2,7 +2,7 @@ mod automatic;
 mod network;
 mod server;
 mod update;
-use crate::dashboard::{timeline::Source, Dashboard};
+use crate::dashboard::{timeline::Source, widgets::Layout, Dashboard, HEIGHT, WIDTH};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -48,6 +48,8 @@ pub struct Config {
     pub email: bool,
     pub calendar: bool,
     pub hey_token: String,
+    #[serde(default, skip_serializing_if = "Layout::is_empty")]
+    pub widgets: Layout,
 }
 
 impl Default for Config {
@@ -59,6 +61,7 @@ impl Default for Config {
             email: false,
             calendar: false,
             hey_token: String::new(),
+            widgets: Layout::new(),
         }
     }
 }
@@ -105,6 +108,13 @@ impl Config {
         }
         if !self.hey_token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("Check the access token.");
+        }
+        if self
+            .widgets
+            .values()
+            .any(|p| !(0..=WIDTH as i32).contains(&p.x) || !(0..=HEIGHT as i32).contains(&p.y))
+        {
+            return Err("Check the widget positions.");
         }
         Ok(())
     }
@@ -198,8 +208,27 @@ impl Host {
         })
     }
 
+    pub fn apply_layout(&self, d: &mut Dashboard) {
+        d.set_layout(self.config.widgets.clone());
+    }
+
+    pub fn save_layout(&mut self, d: &mut Dashboard) {
+        if let Some(widgets) = d.take_layout_change() {
+            self.config.widgets = widgets;
+            if let Err(error) = self.config.save(&self.path) {
+                eprintln!("Widget layout save failed: {error}");
+            }
+        }
+    }
+
     pub fn update(&mut self, d: &mut Dashboard, elapsed: std::time::Duration) {
-        for next in self.changes.try_iter() {
+        self.save_layout(d);
+        for mut next in self.changes.try_iter() {
+            let layout_changed = next.widgets != self.config.widgets;
+            next.widgets = self.config.widgets.clone();
+            if layout_changed {
+                let _ = next.save(&self.path);
+            }
             self.sources.change(&self.config, &next, d);
             self.config = next;
         }
@@ -329,5 +358,22 @@ mod tests {
         config.hey_token = "example".into();
         assert!(config.changed(&old, Source::Email) && config.changed(&old, Source::Calendar));
         assert!(!config.changed(&old, Source::Weather));
+    }
+
+    #[test]
+    fn widget_layout_persists_and_validates_bounds() {
+        use crate::dashboard::widgets::{Point, Widget};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("simulator.json");
+        let mut c = Config::default();
+        c.widgets.insert(Widget::Clock, Point { x: 240, y: 80 });
+        c.widgets
+            .insert(Widget::TomatoTimer, Point { x: 16, y: 200 });
+        c.save(&path).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.widgets, c.widgets);
+
+        c.widgets.insert(Widget::Clock, Point { x: 999, y: 80 });
+        assert!(c.validate().is_err());
     }
 }

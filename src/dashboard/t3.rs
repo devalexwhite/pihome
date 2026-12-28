@@ -123,6 +123,7 @@ pub struct Module {
     pop: Duration,
     closing: bool,
     origin: i32,
+    origin_x: i32,
     sessions: Option<Vec<Session>>,
     list_offset: i32,
     pressed: Option<(Session, i32, i32)>,
@@ -220,6 +221,7 @@ impl Module {
                 self.selected = None;
                 self.setup = Some(Setup::Missing);
                 self.origin = 328;
+                self.origin_x = 536;
             }
             Reply::Installed(ok) => {
                 self.setup = Some(if ok { Setup::Installed } else { Setup::Failed })
@@ -296,15 +298,36 @@ impl Module {
     fn list_max(&self) -> i32 {
         (self.content_height() - MAX_HEIGHT).max(0)
     }
-    fn panel(&self) -> Rect {
-        let height = self.content_height().min(MAX_HEIGHT);
+    pub fn panel_size(&self) -> (i32, i32) {
+        (PANEL, self.content_height().min(MAX_HEIGHT))
+    }
+    pub fn panel_bounds(&self, anchor: Option<(i32, i32)>) -> Rect {
+        let (w, height) = self.panel_size();
         let t = self.slide.as_secs_f64() / SLIDE.as_secs_f64();
-        Rect(
-            720 - PANEL,
-            464 - height + ((height + 16) as f64 * (1. - t).powi(3)).round() as i32,
-            PANEL,
-            height,
-        )
+        let ease = (1. - t).powi(3);
+        if let Some((x, y)) = anchor {
+            let p = super::widgets::clamp(x, y, w, height);
+            let y = if p.y + height / 2 < super::HEIGHT as i32 / 2 {
+                p.y - ((p.y + height) as f64 * ease).round() as i32
+            } else {
+                p.y + ((super::HEIGHT as i32 - p.y) as f64 * ease).round() as i32
+            };
+            Rect(p.x, y, w, height)
+        } else {
+            Rect(
+                720 - PANEL,
+                464 - height + ((height + 16) as f64 * ease).round() as i32,
+                PANEL,
+                height,
+            )
+        }
+    }
+    #[cfg(test)]
+    fn panel(&self) -> Rect {
+        self.panel_bounds(None)
+    }
+    pub fn cancel_press(&mut self) {
+        self.pressed = None;
     }
     fn question(&self) -> Option<&Question> {
         self.chat.as_ref()?.question.as_ref()
@@ -321,8 +344,7 @@ impl Module {
                 .clamp(0, self.max_scroll())
         }
     }
-    fn row_at(&self, x: i32, y: i32) -> Option<(&Session, i32)> {
-        let bounds = self.panel();
+    fn row_at_in(&self, bounds: Rect, x: i32, y: i32) -> Option<(&Session, i32)> {
         let (_, local) = bounds.local(x, y)?;
         let at = local + self.list_offset;
         if at % ROW >= ROW - GAP {
@@ -331,26 +353,28 @@ impl Module {
         let s = self.sessions.as_ref()?.get((at / ROW) as usize)?;
         Some((s, bounds.1 + at / ROW * ROW - self.list_offset + 24))
     }
+    #[cfg(test)]
     pub fn tap_panel(&mut self, x: i32, y: i32) -> bool {
+        self.tap_panel_in(self.panel(), x, y)
+    }
+    pub fn tap_panel_in(&mut self, bounds: Rect, x: i32, y: i32) -> bool {
         self.pressed = None;
-        if !self.open || self.panel().local(x, y).is_none() {
+        if !self.open || bounds.local(x, y).is_none() {
             return false;
         }
         if self.list_failed {
             self.next = Duration::ZERO
-        } else if let Some((s, origin)) = self.row_at(x, y) {
-            if self.list_max() > 0 {
-                self.pressed = Some((s.clone(), x, y));
-            } else {
-                self.selected = Some(s.clone());
-                self.origin = origin;
-                self.next = Duration::ZERO;
-            }
+        } else if let Some((s, _)) = self.row_at_in(bounds, x, y) {
+            self.pressed = Some((s.clone(), x, y));
         }
         true
     }
+    #[cfg(test)]
     pub fn scroll_panel(&mut self, x: i32, y: i32, delta: i32) {
-        if !self.open || self.panel().local(x, y).is_none() {
+        self.scroll_panel_in(self.panel(), x, y, delta);
+    }
+    pub fn scroll_panel_in(&mut self, bounds: Rect, x: i32, y: i32, delta: i32) {
+        if !self.open || bounds.local(x, y).is_none() {
             return;
         }
         self.list_offset = self
@@ -364,17 +388,22 @@ impl Module {
             }
         }
     }
+    #[cfg(test)]
     pub fn release(&mut self, x: i32, y: i32) {
+        self.release_in(self.panel(), x, y);
+    }
+    pub fn release_in(&mut self, bounds: Rect, x: i32, y: i32) {
         let Some((pressed, start_x, start_y)) = self.pressed.take() else {
             return;
         };
         if start_x.abs_diff(x) > 8 || start_y.abs_diff(y) > 12 {
             return;
         }
-        if let Some((s, origin)) = self.row_at(x, y) {
+        if let Some((s, origin)) = self.row_at_in(bounds, x, y) {
             if *s == pressed {
                 self.selected = Some(pressed);
                 self.origin = origin;
+                self.origin_x = bounds.0 + bounds.2 / 2;
                 self.next = Duration::ZERO;
             }
         }
@@ -519,6 +548,7 @@ mod tests {
         assert!(matches!(m.request(), Some(Action::List)));
         m.receive(Reply::List(Some(vec![session(State::Working)])));
         assert!(m.tap_panel(560, 440));
+        m.release(560, 440);
         let Some(Action::Read(mut s)) = m.request() else {
             panic!()
         };
@@ -551,6 +581,7 @@ mod tests {
     fn only_pending_questions_allow_answers() {
         let mut m = open();
         assert!(m.tap_panel(560, 324));
+        m.release(560, 324);
         m.update(SLIDE + POP);
         let Some(Action::Read(s)) = m.request() else {
             panic!()

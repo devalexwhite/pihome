@@ -28,7 +28,7 @@ pub fn serve(
         } else if request.url() == "/frame.png" || input.is_some() {
             let (frame, animating) = render(input)?;
             // Local preview can skip PNG compression during short bursts of motion.
-            let fast = (animating || matches!(input, Some(Input::Scroll(..))))
+            let fast = (animating || matches!(input, Some(Input::Scroll(..) | Input::Move(..))))
                 && cfg!(target_endian = "little")
                 && request
                     .headers()
@@ -82,6 +82,7 @@ fn parse_input(path: &str) -> Option<Input> {
     match kind {
         "release" => Some(Input::Release(x, y)),
         "tap" => Some(Input::Tap(x, y)),
+        "move" => Some(Input::Move(x, y)),
         "scroll" => Some(Input::Scroll(x, y, parts.next()?.parse().ok()?)),
         _ => None,
     }

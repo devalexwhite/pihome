@@ -157,6 +157,31 @@
     summary {
       font-size: 18px;
     }
+    #googleLogin, #googleReturn {
+      display: grid;
+      gap: 8px;
+      overflow-wrap: anywhere;
+    }
+    #googleReturn button {
+      flex: 1;
+    }
+    #googleLink {
+      padding: 12px 0;
+    }
+    #google label span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    #google label + label {
+      margin-top: 8px;
+    }
+    #google .line {
+      margin: 8px 0 0;
+      padding-bottom: 4px;
+      border-bottom: 1px solid #bfbfbf;
+    }
+    #googleResult:empty,
+    #googleNote:empty,
     #updateNote:empty,
     #opmlNote:empty,
     #t3Note:empty,
@@ -517,6 +542,37 @@
       <h2>Integrations</h2>
       <p>Choose what appears on the timeline.</p>
       <p id="privacy"></p>
+      <details id="google">
+        <summary><span>Google<output id="googleSummary"></output></span></summary>
+        <div class="group">
+          <div id="googleLogin">
+            <label for="googleEmail">Google account</label>
+            <input id="googleEmail" type="email" autocomplete="email" autocapitalize="none"
+              spellcheck="false" placeholder="you@gmail.com" maxlength="254" />
+            <button type="button" class="primary" id="googleStart">Sign in with Google</button>
+            <p>Allow read-only access to Gmail and Calendar. Choose what appears on the display below.</p>
+          </div>
+          <div id="googleReturn" hidden>
+            <strong id="googleWho"></strong>
+            <p id="googleInstructions"></p>
+            <a id="googleLink" target="_blank" referrerpolicy="no-referrer">Open Google sign-in</a>
+            <label for="googleUrl">Return URL</label>
+            <input type="password" id="googleUrl" autocomplete="off" placeholder="Paste the full URL" />
+            <div class="row">
+              <button type="button" id="googleCancel">Cancel</button>
+              <button type="button" class="primary" id="googleFinish">Connect</button>
+            </div>
+          </div>
+          <p id="googleResult" role="status"></p>
+          <div class="line"><strong>Gmail inboxes</strong><output data-source="Gmail"></output></div>
+          <div id="gmail"></div>
+          <div class="line"><strong>Google Calendar</strong><output data-source="Google Calendar"></output></div>
+          <div id="google_calendars"></div>
+          <p id="googleNote" role="status"></p>
+          <button type="button" id="refreshGoogle">Refresh accounts</button>
+          <p>Selected messages and events are visible to anyone near the display.</p>
+        </div>
+      </details>
       <details>
         <summary>
           <span>HEY Email<output data-source="HEY Email"></output></span>
@@ -764,6 +820,138 @@
         $("find").querySelector("button").disabled = false;
       }
     };
+    let googlePopup, googleAuth;
+    for (const id of ["googleEmail", "googleUrl"])
+      $(id).oninput = e => e.stopPropagation();
+    function resetGoogle() {
+      googlePopup?.close();
+      googlePopup = googleAuth = null;
+      $("googleUrl").value = "";
+      $("googleLink").removeAttribute("href");
+      $("googleLogin").hidden = false;
+      $("googleReturn").hidden = true;
+    }
+    $("googleStart").onclick = async () => {
+      const email = $("googleEmail").value.trim();
+      if (!email || !$("googleEmail").checkValidity()) {
+        $("googleResult").textContent = "Enter your Google account email.";
+        return;
+      }
+      $("googleStart").disabled = $("googleEmail").disabled = true;
+      $("googleResult").textContent = "Starting Google sign-in…";
+      // Open synchronously so mobile popup blocking doesn't interrupt consent.
+      googlePopup = window.open("about:blank", "_blank");
+      try {
+        const { url, automatic } = await api("google/start", { email });
+        googleAuth = new URL(url);
+        $("googleResult").textContent = "";
+        $("googleLogin").hidden = true;
+        $("googleReturn").hidden = false;
+        $("googleWho").textContent = email;
+        $("googleInstructions").textContent = automatic
+          ? "Approve access in the Google tab. If it stays open, copy its return URL and paste it here."
+          : "Approve access in the Google tab. The 127.0.0.1 page won’t load. Copy its full address and paste it here within five minutes.";
+        $("googleLink").href = url;
+        if (googlePopup && !googlePopup.closed) {
+          if (!automatic) googlePopup.opener = null;
+          googlePopup.location.replace(url);
+        }
+      } catch (e) {
+        resetGoogle();
+        $("googleResult").textContent = e.message;
+      } finally {
+        $("googleStart").disabled = $("googleEmail").disabled = false;
+      }
+    };
+    $("googleCancel").onclick = () => {
+      resetGoogle();
+      $("googleResult").textContent = "";
+      api("google/cancel").catch(e => $("googleResult").textContent = e.message);
+    };
+    async function finishGoogle(url) {
+      if (!googleAuth || $("googleFinish").disabled) return;
+      $("googleFinish").disabled = $("googleCancel").disabled = true;
+      $("googleResult").textContent = "Connecting…";
+      $("googleUrl").value = "";
+      try {
+        const { email } = await api("google/finish", { url });
+        resetGoogle();
+        $("googleEmail").value = "";
+        $("googleResult").textContent = `Connected ${email}. Choose sources and tap Save.`;
+        await refreshGoogle();
+      } catch (e) {
+        $("googleResult").textContent = e.message;
+      } finally {
+        $("googleFinish").disabled = $("googleCancel").disabled = false;
+      }
+    }
+    $("googleFinish").onclick = () => finishGoogle($("googleUrl").value.trim());
+    window.addEventListener("message", event => {
+      if (!googleAuth || !googlePopup || event.source !== googlePopup) return;
+      const redirect = new URL(googleAuth.searchParams.get("redirect_uri"));
+      if (event.origin !== redirect.origin) return;
+      if (event.data === "pihome-ready")
+        googlePopup.postMessage({ state: googleAuth.searchParams.get("state") }, event.origin);
+      else if (typeof event.data?.pihomeCallback === "string")
+        finishGoogle(event.data.pihomeCallback);
+    });
+    const google = { gmail: new Map(), google_calendars: new Map() };
+    const googleKey = item => typeof item === "string" ? item : JSON.stringify([item.account, item.id]);
+    function googleSummary() {
+      const mail = google.gmail.size, calendars = google.google_calendars.size;
+      $("googleSummary").textContent = mail || calendars
+        ? `${mail} inbox${mail === 1 ? "" : "es"} · ${calendars} calendar${calendars === 1 ? "" : "s"}`
+        : "Choose Gmail inboxes and calendars";
+    }
+    function showGoogle(data) {
+      for (const [id, selected] of Object.entries(google)) {
+        const available = new Map(data[id].map(item => [googleKey(item), item]));
+        const list = $(id);
+        list.replaceChildren();
+        for (const [key, item] of new Map([...available, ...selected])) {
+          const label = document.createElement("label");
+          label.className = "row";
+          const text = document.createElement("span");
+          const source = available.get(key) || item;
+          text.textContent = source.name || source.account || source;
+          const sub = document.createElement("small");
+          sub.textContent = [source.account, !available.has(key) && "Unavailable"].filter(Boolean).join(" · ");
+          if (sub.textContent) text.append(sub);
+          const box = document.createElement("input");
+          box.type = "checkbox";
+          box.checked = selected.has(key);
+          box.oninput = () => {
+            if (box.checked) selected.set(key, source);
+            else selected.delete(key);
+            googleSummary();
+          };
+          label.append(text, box);
+          list.append(label);
+        }
+      }
+      googleSummary();
+    }
+    async function refreshGoogle() {
+      const button = $("refreshGoogle"), note = $("googleNote");
+      if (button.disabled) return;
+      button.disabled = true;
+      note.textContent = "Looking for Google accounts…";
+      try {
+        const data = await api("google");
+        showGoogle(data);
+        note.textContent = data.failed.length
+          ? "Could not load calendars for " + data.failed.join(", ")
+          : data.gmail.length || data.google_calendars.length ? "" : "No Google accounts found.";
+      } catch (e) {
+        note.textContent = e.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+    $("refreshGoogle").onclick = refreshGoogle;
+    $("google").ontoggle = () => {
+      if ($("google").open) refreshGoogle();
+    };
     function feedUrls() {
       return $("rss").value.split(/\s+/).filter(Boolean);
     }
@@ -925,6 +1113,8 @@
           verse_by_dawn_url: $("vbdUrl").value.trim(),
           email: $("email").checked,
           calendar: $("calendar").checked,
+          gmail: [...google.gmail.values()],
+          google_calendars: [...google.google_calendars.values()],
           rss: feedUrls(),
         });
         tokens(c);
@@ -1026,6 +1216,13 @@
               : t3Result === "limit"
                 ? "Maximum of eight T3 hosts reached."
                 : "Could not connect to T3 Code. Try again.";
+      }
+      for (const [id, selected] of Object.entries(google))
+        for (const item of c[id]) selected.set(googleKey(item), item);
+      showGoogle(c);
+      if (!c.googleSignIn) {
+        $("googleLogin").hidden = true;
+        $("googleResult").textContent = "Sign in on the Pi’s HTTPS settings or in a localhost preview.";
       }
       $("email").checked = c.email;
       $("calendar").checked = c.calendar;

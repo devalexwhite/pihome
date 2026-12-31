@@ -25,12 +25,15 @@ fn slot(edge: Edge, rect: Rect) -> Rect {
 }
 
 fn filters(edge: Edge) -> impl Iterator<Item = (Source, Rect)> {
-    Source::ALL.into_iter().enumerate().map(move |(i, source)| {
-        (
-            source,
-            slot(edge, Rect(8, HEIGHT as i32 - 56 * (i as i32 + 1), 48, 48)),
-        )
-    })
+    Source::FILTERS
+        .into_iter()
+        .enumerate()
+        .map(move |(i, source)| {
+            (
+                source,
+                slot(edge, Rect(8, HEIGHT as i32 - 56 * (i as i32 + 1), 48, 48)),
+            )
+        })
 }
 
 const CAPACITY: usize = 3;

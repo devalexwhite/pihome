@@ -1,3 +1,4 @@
+pub mod google;
 use crate::{
     dashboard::{
         landscape::Conditions,
@@ -282,20 +283,20 @@ fn hey(config: &Config, day: Option<&str>) -> Result<Value> {
         }
         return Ok(json);
     }
-    hey_cli(hey_command(), day)
+    hey_cli(cli_command(), day)
 }
-fn hey_command() -> Command {
+pub(crate) fn cli_command() -> Command {
     let mut cmd = Command::new("timeout");
     if let Some(home) = env::home_dir() {
         let path = env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
-        add_hey_paths(&mut cmd, &home, &path);
+        add_cli_paths(&mut cmd, &home, &path);
     }
     cmd
 }
 
 fn read_message(token: &str, topic: u64) -> Result<String> {
     let data = if token.is_empty() {
-        let entries = run_hey(hey_command(), ["thread", "read", &topic.to_string()])?;
+        let entries = run_hey(cli_command(), ["thread", "read", &topic.to_string()])?;
         entries
             .as_array()
             .and_then(|a| {
@@ -327,7 +328,7 @@ fn read_message(token: &str, topic: u64) -> Result<String> {
 // The systemd user service doesn't source the desktop user's shell profile.
 // Keep PATH precedence, then try common user/package-manager install locations
 // including HEY's installer and mise shims.
-fn add_hey_paths(cmd: &mut Command, home: &Path, path: &std::ffi::OsStr) {
+fn add_cli_paths(cmd: &mut Command, home: &Path, path: &std::ffi::OsStr) {
     let dirs = [
         home.join("bin"),
         home.join(".local/bin"),
@@ -371,7 +372,7 @@ struct Reading {
     events: Vec<Event>,
     conditions: Option<Conditions>,
     daily_verse: Option<crate::verse_by_dawn::DailyResponse>,
-    failed_feeds: usize,
+    unavailable: usize,
 }
 
 fn fetch(source: Source, c: &Config) -> Result<Reading> {
@@ -386,19 +387,20 @@ fn fetch(source: Source, c: &Config) -> Result<Reading> {
             });
         }
         Source::Rss => {
-            let mut failed_feeds = 0;
+            let mut unavailable = 0;
             for link in &c.rss {
                 match get(link, None).and_then(|raw| feed(&raw)) {
                     Ok(entries) => events.extend(entries),
-                    Err(_) => failed_feeds += 1,
+                    Err(_) => unavailable += 1,
                 }
             }
             return Ok(Reading {
                 events,
-                failed_feeds,
+                unavailable,
                 ..Default::default()
             });
         }
+        Source::Gmail | Source::GoogleCalendar => return google::fetch(source, c),
         Source::Email => events = rows(&hey(c, None)?["postings"], source)?,
         Source::Calendar => {
             let today = Local::now().date_naive();
@@ -446,10 +448,21 @@ struct Worker {
 }
 
 impl Source {
+    const ALL: [Self; 7] = [
+        Self::Rss,
+        Self::Email,
+        Self::Weather,
+        Self::Calendar,
+        Self::VerseByDawn,
+        Self::Gmail,
+        Self::GoogleCalendar,
+    ];
     fn name(self) -> &'static str {
         match self {
             Self::Weather => "Weather",
             Self::Rss => "RSS",
+            Self::Gmail => "Gmail",
+            Self::GoogleCalendar => "Google Calendar",
             Self::Email => "HEY Email",
             Self::Calendar => "HEY Calendar",
             Self::VerseByDawn => "Verse by Dawn",
@@ -459,6 +472,8 @@ impl Source {
         match self {
             Self::Weather => true,
             Self::Rss => !c.rss.is_empty(),
+            Self::Gmail => !c.gmail.is_empty(),
+            Self::GoogleCalendar => !c.google_calendars.is_empty(),
             Self::Email => c.email,
             Self::Calendar => c.calendar,
             Self::VerseByDawn => !c.verse_by_dawn_token.is_empty(),
@@ -486,7 +501,7 @@ impl Sources {
                     let (revision, ref config) = job;
                     if source.enabled(config) {
                         let result = fetch(source, config);
-                        let wait = if !result.as_ref().is_ok_and(|r| r.failed_feeds == 0) {
+                        let wait = if !result.as_ref().is_ok_and(|r| r.unavailable == 0) {
                             Duration::from_secs(if source == Source::Weather { 60 } else { 300 })
                         } else if source == Source::Weather {
                             Duration::from_secs(config.weather.refresh * 60)
@@ -606,13 +621,13 @@ impl Sources {
                 continue;
             };
             worker.pending = false;
-            worker.failed = !result.as_ref().is_ok_and(|r| r.failed_feeds == 0);
+            worker.failed = !result.as_ref().is_ok_and(|r| r.unavailable == 0);
             let status = match result {
                 Ok(Reading {
                     events,
                     conditions,
                     daily_verse,
-                    failed_feeds,
+                    unavailable,
                 }) => {
                     if conditions.is_some() {
                         weather = conditions
@@ -622,10 +637,10 @@ impl Sources {
                     }
                     d.timeline.events.retain(|e| e.source != source);
                     d.timeline.events.extend(events);
-                    if failed_feeds == 0 {
+                    if unavailable == 0 {
                         format!("Updated {}", Local::now().format("%H:%M"))
                     } else {
-                        format!("Unavailable feeds: {failed_feeds}")
+                        format!("Unavailable: {unavailable}")
                     }
                 }
                 Err(msg) => {
@@ -690,7 +705,7 @@ esac
             fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
             let run = |day| {
                 let mut cmd = Command::new("/usr/bin/timeout");
-                add_hey_paths(&mut cmd, home.path(), home.path().as_os_str());
+                add_cli_paths(&mut cmd, home.path(), home.path().as_os_str());
                 hey_cli(cmd, day)
             };
             assert_eq!(run(None).unwrap()["postings"][0]["name"], "Hello");

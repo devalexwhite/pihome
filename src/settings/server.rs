@@ -19,6 +19,7 @@ pub(super) struct Service {
     pub device: bool,
     pub send: Sender<Config>,
     pub status: Status,
+    pub(super) google: Option<super::google::Pending>,
     pub oauth: Option<crate::t3::PendingOAuth>,
 }
 
@@ -112,6 +113,7 @@ impl Service {
                 Server::http((ip, 8481))
             }
             .map_err(|_| "Settings port 8481 unavailable")?;
+            self.google = None;
             let token = secret();
             let origin = format!("{scheme}://{ip}:8481");
             let link = format!("{origin}/#{token}");
@@ -203,6 +205,12 @@ impl Service {
                     "text/html; charset=utf-8",
                     include_str!("mobile.html"),
                 ),
+                "/oauth2/callback" if network.ip.is_loopback() => respond(
+                    req,
+                    200,
+                    "text/html; charset=utf-8",
+                    include_str!("../../extras/google-callback.html"),
+                ),
                 "/t3/callback" => {
                     let mut code = String::new();
                     let mut state = String::new();
@@ -282,6 +290,21 @@ impl Service {
             respond(req, 403, "text/plain", "Scan the settings code again.");
             return None;
         }
+        // Calendar discovery can take several requests. Keep status and saves responsive.
+        if path == "/google" {
+            static DISCOVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            std::thread::spawn(move || {
+                let Ok(_guard) = DISCOVERY.try_lock() else {
+                    respond(req, 409, "text/plain", "Already refreshing Google accounts.");
+                    return;
+                };
+                match body(&mut req).and_then(|_| crate::sources::google::discover()) {
+                    Ok(data) => respond(req, 200, "application/json", data.to_string()),
+                    Err(msg) => respond(req, 400, "text/plain", msg),
+                }
+            });
+            return None;
+        }
         let mut action = None;
         let path = path.to_owned();
         let result = body(&mut req).and_then(|v| self.api(&path, v, network, origin, &mut action));
@@ -301,11 +324,32 @@ impl Service {
         action: &mut Option<Action>,
     ) -> Result<Value, &'static str> {
         match path {
+            "/google/start" | "/google/finish" if !self.device && !network.ip.is_loopback() => {
+                Err("Google sign-in requires the Pi’s HTTPS settings or a localhost preview.")
+            }
+            "/google/start" => {
+                self.google = None;
+                let (pending, response) = super::google::start(
+                    v["email"].as_str().unwrap_or(""),
+                    network.ip.is_loopback(),
+                )?;
+                self.google = Some(pending);
+                Ok(response)
+            }
+            "/google/finish" => {
+                super::google::finish(&mut self.google, v["url"].as_str().unwrap_or(""))
+            }
+            "/google/cancel" => {
+                self.google = None;
+                Ok(json!({}))
+            }
             "/status" => Ok(json!(*self.status.lock().unwrap())),
             "/load" => Ok(json!({
                 "weather":self.config.weather,
                 "chess":self.config.chess,
                 "freecell":self.config.freecell,
+                "gmail":self.config.gmail,
+                "google_calendars":self.config.google_calendars,
                 "email":self.config.email,
                 "calendar":self.config.calendar,
                 "rss":self.config.rss,
@@ -313,6 +357,7 @@ impl Service {
                 "hasVerseByDawn":!self.config.verse_by_dawn_token.is_empty(),
                 "verseByDawnUrl":self.config.verse_by_dawn_url,
                 "t3":self.t3_list(),
+                "googleSignIn":self.device || network.ip.is_loopback(),
                 "t3OAuthSupported":self.device || network.ip.is_loopback(),
                 "ssid":network.ssid,
                 "device":self.device,
@@ -332,7 +377,15 @@ impl Service {
                 let chess = v.get("chess").is_some();
                 let automatic = v.get("automatic_updates").is_some();
                 let vbd_url_present = v.get("verse_by_dawn_url").is_some();
+                let gmail = v.get("gmail").is_some();
+                let calendars = v.get("google_calendars").is_some();
                 let mut next: Config = serde_json::from_value(v).map_err(|_| "Invalid settings")?;
+                if !gmail {
+                    next.gmail = self.config.gmail.clone();
+                }
+                if !calendars {
+                    next.google_calendars = self.config.google_calendars.clone();
+                }
                 if !freecell {
                     next.freecell = self.config.freecell;
                 }

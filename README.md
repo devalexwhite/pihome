@@ -102,10 +102,26 @@ The workflow increments the latest stable tag’s patch number in the build chec
 ### Sources
 
 - **Weather** · Search for a city or postal code, pick a result, select 5, 15, 30 or 60 minutes and °C or °F, then save. Search and forecasts require internet access.
+- **Gmail and Google Calendar** · [Set up Google sign-in](#google-sign-in) once. In **Integrations → Google**, connect each account, select inboxes and individual calendars, then tap **Save**. The timeline shows up to 50 recent messages per inbox and up to 250 events per calendar, including recurring occurrences. Anyone at the display can open message bodies and event details.
 - **HEY Email and HEY Calendar** · Toggle each independently. Enter a HEY access token under **HEY connection**, or install the [official HEY CLI](https://github.com/basecamp/hey-cli) and run `hey auth login` as the user running PiHome for a refreshable login. PiHome searches the service PATH, then `~/bin`, `~/.local/bin`, `~/.local/share/mise/shims`, `~/go/bin`, `/usr/local/bin` and Homebrew locations. A saved token takes precedence and must be replaced when it expires. Select **Remove saved token** to switch back to the CLI. The display shows Imbox thread subjects and senders, and calendar events including recurring occurrences. Both sources start off. Enable them in phone settings and save. Check the status next to each source after refreshing. The timeline covers the past 24 hours and the next 24 hours.
 - **RSS** · Add up to eight HTTPS RSS or Atom feed URLs, one per line. In **Integrations → RSS**, tap **Import OPML** to append feeds from a file, including nested folders. PiHome keeps existing addresses, skips duplicates and invalid URLs, and fills the remaining slots in file order. Review the list and tap **Save**. The file stays on your phone. Entries need a title and a publication or update time.
 
 Integrations refresh every 15 minutes and retry failures after five minutes. The phone shows each source's last update or error. Only configured sources contribute events.
+
+### Google sign-in
+
+**One-time setup on the Pi.** Install [gog](https://github.com/openclaw/gogcli) (tested with v0.52.0) for the PiHome user. Enable Gmail and Google Calendar APIs in a Google Cloud project, configure the OAuth consent screen and add test users if needed. Download a Desktop app OAuth client and run `gog auth credentials /path/to/client.json`. Check that the PiHome service user can run `gog --no-input auth list --check` with an unlocked keyring. Use a dedicated PiHome user if you already use gog for other services, since signing in again can replace an account’s existing authorization.
+
+**On your phone**, scan the settings code, verify the Pi’s certificate, then open **Integrations → Google**.
+
+1. Enter the email address and tap **Sign in with Google**. If your browser blocks the new tab, tap **Open Google sign-in**.
+2. Choose the same account on Google and approve read-only Gmail and Calendar access.
+3. With a Desktop client, the browser goes to a local `127.0.0.1` page that won’t load on your phone. Copy its full address, return to settings, paste it under **Return URL** and tap **Connect** within five minutes. Keep this URL private.
+4. Choose the inboxes and calendars to display and tap **Save**. Repeat for additional accounts. Clearing a selection hides that source. To remove the login from the Pi’s keyring, run `gog auth remove you@example.com`.
+
+**Automatic return (optional).** [Google’s web redirect rules](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation) exclude the Pi’s LAN IP. To skip copying the URL, host [the callback page](extras/google-callback.html) on a trusted HTTPS domain without analytics, query logging or an opener isolation policy. Use a Web application OAuth client with that exact callback URL registered. Import its JSON with `gog auth credentials`, set `PIHOME_GOOGLE_REDIRECT_URI` to the same URL in the PiHome service environment and restart PiHome. The page hands the response back to the settings tab. If the browser isolates the tabs, use the return URL field. Google refresh tokens stay in gog’s keyring.
+
+**Simulator.** Google sign-in is disabled over unencrypted LAN previews. Run `PIHOME_LOCAL_SETTINGS=1 target/debug/pihome --preview` to open settings on the simulator host only. Use the settings QR link in a browser on that host. A Desktop OAuth client can return directly to the local settings server.
 
 ## Timeline
 

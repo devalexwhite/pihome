@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>PiHome · Google sign-in</title>
+<style>body { font: 18px/1.5 system-ui; margin: 10vh auto; max-width: 28rem; padding: 1rem; }</style>
+<h1>Return to PiHome</h1>
+<p>If this tab stays open, copy its full address and paste it into the Return URL field in PiHome settings.</p>
+<script>
+  // Only the readiness signal is public. Require the initiating window to
+  // demonstrate knowledge of the random state before sending the callback.
+  const state = new URL(location.href).searchParams.get("state");
+  if (state && window.opener) {
+    window.addEventListener("message", event => {
+      if (event.source !== window.opener || event.data?.state !== state) return;
+      window.opener.postMessage({ pihomeCallback: location.href }, event.origin);
+      history.replaceState(null, "", location.pathname);
+      window.close();
+    });
+    window.opener.postMessage("pihome-ready", "*");
+  }
+</script>
+</html>

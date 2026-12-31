@@ -38,11 +38,21 @@ pub enum Source {
     Email,
     Weather,
     Calendar,
+    Gmail,
+    GoogleCalendar,
     VerseByDawn,
 }
 
 impl Source {
-    pub const ALL: [Self; 5] = [
+    fn category(self) -> Self {
+        match self {
+            Self::Gmail => Self::Email,
+            Self::GoogleCalendar => Self::Calendar,
+            other => other,
+        }
+    }
+
+    pub const FILTERS: [Self; 5] = [
         Self::Rss,
         Self::Email,
         Self::Weather,
@@ -92,10 +102,10 @@ impl<'a> List<'a> {
         for event in events {
             let at = event.at;
             let scheduled = matches!(
-                event.source,
+                event.source.category(),
                 Source::Calendar | Source::Weather | Source::VerseByDawn
             );
-            if filter.is_none_or(|s| s == event.source)
+            if filter.is_none_or(|s| s == event.source.category())
                 && at >= start
                 && at <= end
                 && (scheduled || at <= now)
@@ -302,7 +312,7 @@ impl Timeline {
         }
         let (heading, body) = match event.source {
             Source::VerseByDawn => return true,
-            Source::Email => {
+            Source::Email | Source::Gmail => {
                 let body = if let Some(topic) = event.content.topic {
                     let (tx, rx) = mpsc::channel();
                     self.mail_request = Some((topic, tx));
@@ -313,7 +323,7 @@ impl Timeline {
                 };
                 ("Email", format!("Subject: {}\n{body}", event.title))
             }
-            Source::Calendar => (
+            Source::Calendar | Source::GoogleCalendar => (
                 "Calendar",
                 format!("{}\n{}", event.title, event.content.body),
             ),
@@ -329,7 +339,7 @@ impl Timeline {
         self.dialog.title = heading.into();
         self.dialog.subtitle = event
             .at
-            .format(if event.source == Source::Calendar {
+            .format(if event.source.category() == Source::Calendar {
                 "%A, %B %-d, %Y"
             } else {
                 "%A, %B %-d, %Y · %H:%M"
@@ -466,7 +476,7 @@ mod tests {
         (-24i64..=24)
             .map(|h| Event {
                 at: now + TimeDelta::hours(h),
-                source: Source::ALL[h.rem_euclid(Source::ALL.len() as i64) as usize],
+                source: Source::FILTERS[h.rem_euclid(Source::FILTERS.len() as i64) as usize],
                 title: String::new(),
                 detail: String::new(),
                 content: Content::default(),
@@ -478,7 +488,7 @@ mod tests {
         let mut timeline = Timeline::default();
         let now = Local::now();
         timeline.events = fixture(now);
-        for source in Source::ALL {
+        for source in Source::FILTERS {
             timeline.toggle_filter(source);
             let list = List::new(now, timeline.filter, &timeline.events);
             assert!(list.rows.iter().map(|r| r.at).is_sorted());
@@ -489,6 +499,31 @@ mod tests {
             }
             timeline.toggle_filter(source);
             assert_eq!(timeline.filter, None);
+        }
+    }
+
+    #[test]
+    fn google_events_share_filters_and_allow_future_appointments() {
+        let now = Local::now();
+        let mut events = fixture(now);
+        events.truncate(2);
+        events[0].source = Source::Gmail;
+        events[1].source = Source::GoogleCalendar;
+        events[1].at = now + TimeDelta::hours(1);
+        for (filter, expected) in [
+            (Source::Email, Source::Gmail),
+            (Source::Calendar, Source::GoogleCalendar),
+        ] {
+            let list = List::new(now, Some(filter), &events);
+            let sources: Vec<_> = list
+                .rows
+                .iter()
+                .filter_map(|row| match row.kind {
+                    Kind::Event(e) => Some(e.source),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sources, [expected]);
         }
     }
 

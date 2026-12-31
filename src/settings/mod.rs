@@ -1,4 +1,5 @@
 mod automatic;
+mod google;
 mod network;
 mod server;
 mod update;
@@ -57,6 +58,8 @@ pub struct Config {
     pub chess: chess::Preferences,
     pub freecell: freecell::Preferences,
     pub rss: Vec<String>,
+    pub gmail: Vec<String>,
+    pub google_calendars: Vec<crate::sources::google::Calendar>,
     pub email: bool,
     pub calendar: bool,
     pub hey_token: String,
@@ -76,6 +79,8 @@ impl Default for Config {
             chess: Default::default(),
             freecell: Default::default(),
             rss: Vec::new(),
+            gmail: vec![],
+            google_calendars: vec![],
             email: false,
             calendar: false,
             hey_token: String::new(),
@@ -141,6 +146,7 @@ impl Config {
         {
             return Err("Enter up to eight HTTPS feeds.");
         }
+        crate::sources::google::validate(self)?;
         if !self.hey_token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("Check the access token.");
         }
@@ -183,6 +189,8 @@ impl Config {
     pub fn changed(&self, old: &Self, source: Source) -> bool {
         match source {
             Source::Weather => self.weather != old.weather,
+            Source::Gmail => self.gmail != old.gmail,
+            Source::GoogleCalendar => self.google_calendars != old.google_calendars,
             Source::Email => self.email != old.email || self.hey_token != old.hey_token,
             Source::Calendar => self.calendar != old.calendar || self.hey_token != old.hey_token,
             Source::Rss => self.rss != old.rss,
@@ -382,6 +390,7 @@ impl Host {
                 send: self.send.clone(),
                 status: self.status.clone(),
                 oauth: None,
+                google: None,
             };
             let lock = self.network_lock.clone();
             thread::spawn(move || {

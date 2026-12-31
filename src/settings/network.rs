@@ -129,6 +129,8 @@ impl Network {
             .and_then(|s| s.split('/').next()?.parse().ok());
         let ip = if device {
             address.ok_or("No Wi-Fi address yet")?
+        } else if std::env::var_os("PIHOME_LOCAL_SETTINGS").is_some() {
+            Ipv4Addr::LOCALHOST
         } else {
             address.unwrap_or(Ipv4Addr::LOCALHOST)
         };

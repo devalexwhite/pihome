@@ -20,7 +20,7 @@ impl Source {
                     c.arc(-10., 10., radius, -FRAC_PI_2, 0.);
                 }
             }
-            Self::Email => {
+            Self::Email | Self::Gmail => {
                 c.rectangle(-11., -8., 22., 16.);
                 c.move_to(-11., -8.);
                 c.line_to(0., 1.);
@@ -39,7 +39,7 @@ impl Source {
                     c.line_to(4. + 9. * x, -4. + 9. * y);
                 }
             }
-            Self::Calendar => {
+            Self::Calendar | Self::GoogleCalendar => {
                 c.rectangle(-10., -8., 20., 18.);
                 c.move_to(-10., -2.);
                 c.line_to(10., -2.);
